@@ -1,0 +1,997 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>QualPay - Employee Portal</title>
+<script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+<script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+<script src="https://unpkg.com/recharts@2.12.7/umd/Recharts.js"></script>
+<style>
+* { margin:0; padding:0; box-sizing:border-box; }
+body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script>
+const {
+  useState,
+  useEffect
+} = React;
+const {
+  BarChart,
+  Bar,
+  XAxis,
+  YAxis,
+  Tooltip,
+  ResponsiveContainer,
+  PieChart,
+  Pie,
+  Cell
+} = Recharts;
+
+// ─── SEED DATA (employees only) ───
+const INITIAL_EMPLOYEES = [{
+  id: 1,
+  name: "Thanga Murugesan",
+  rate: 6500,
+  frequency: "monthly",
+  type: "Full Time",
+  department: "Kitchen",
+  designation: "Head Chef"
+}, {
+  id: 2,
+  name: "Pawan Yeravada",
+  rate: 6000,
+  frequency: "monthly",
+  type: "Full Time",
+  department: "Kitchen",
+  designation: "SouthIndian Chef"
+}, {
+  id: 9,
+  name: "Kristina",
+  rate: 2800,
+  frequency: "monthly",
+  type: "Full Time",
+  department: "Dining",
+  designation: "Busser"
+}, {
+  id: 10,
+  name: "Srikanth",
+  rate: 15,
+  frequency: "hourly",
+  type: "Part Time",
+  department: "Dining",
+  designation: "Front Desk"
+}, {
+  id: 11,
+  name: "Rakshya",
+  rate: 13,
+  frequency: "hourly",
+  type: "Part Time",
+  department: "Dining",
+  designation: "Front Desk"
+}, {
+  id: 12,
+  name: "Anupa",
+  rate: 13,
+  frequency: "hourly",
+  type: "Part Time",
+  department: "Dining",
+  designation: "Front Desk"
+}];
+const toMonthly = (rate, freq) => {
+  if (freq === "hourly") return rate * 160;
+  if (freq === "weekly") return rate * 4.33;
+  if (freq === "bi-monthly") return rate * 2;
+  return rate;
+};
+const freqSuffix = f => f === "hourly" ? "/hr" : f === "weekly" ? "/wk" : f === "bi-monthly" ? "/bi-mo" : "/mo";
+const COLORS = {
+  primary: "#1565C0",
+  primaryLight: "#1E88E5",
+  primaryDark: "#0D47A1",
+  accent: "#FF6F00",
+  success: "#2E7D32",
+  warning: "#F57F17",
+  error: "#C62828",
+  bg: "#F5F5F5",
+  surface: "#FFFFFF",
+  textPrimary: "#212121",
+  textSecondary: "#757575",
+  border: "#E0E0E0",
+  partTime: "#7B1FA2",
+  fullTime: "#1565C0"
+};
+const SHIFT_TEMPLATES = {
+  weekday: [{
+    label: "Morning",
+    time: "10:30 AM - 2:30 PM",
+    hours: 4,
+    color: COLORS.warning
+  }, {
+    label: "Evening",
+    time: "4:30 PM - 10:00 PM",
+    hours: 5.5,
+    color: COLORS.primaryDark
+  }, {
+    label: "Full Day",
+    time: "10:30 AM - 10:00 PM",
+    hours: 11.5,
+    color: COLORS.accent
+  }],
+  weekend: [{
+    label: "Morning",
+    time: "8:30 AM - 11:00 AM",
+    hours: 2.5,
+    color: COLORS.warning
+  }, {
+    label: "Lunch",
+    time: "10:30 AM - 3:00 PM",
+    hours: 4.5,
+    color: COLORS.success
+  }, {
+    label: "Dinner",
+    time: "4:00 PM - 10:00 PM",
+    hours: 6,
+    color: COLORS.primaryLight
+  }, {
+    label: "Full Day",
+    time: "8:30 AM - 10:00 PM",
+    hours: 13.5,
+    color: COLORS.accent
+  }]
+};
+const WEEK_DAYS = [{
+  name: "Mon",
+  date: "Mar 31",
+  type: "closed"
+}, {
+  name: "Tue",
+  date: "Apr 1",
+  type: "weekday"
+}, {
+  name: "Wed",
+  date: "Apr 2",
+  type: "weekday"
+}, {
+  name: "Thu",
+  date: "Apr 3",
+  type: "weekday"
+}, {
+  name: "Fri",
+  date: "Apr 4",
+  type: "weekday"
+}, {
+  name: "Sat",
+  date: "Apr 5",
+  type: "weekend"
+}, {
+  name: "Sun",
+  date: "Apr 6",
+  type: "weekend"
+}];
+const generateWeekShifts = () => {
+  const shifts = [];
+  let id = 1;
+  WEEK_DAYS.forEach((day, di) => {
+    if (day.type === "closed") return;
+    SHIFT_TEMPLATES[day.type].forEach(tmpl => {
+      shifts.push({
+        id: id++,
+        day: day.name,
+        date: day.date,
+        dayIndex: di,
+        label: tmpl.label,
+        time: tmpl.time,
+        hours: tmpl.hours,
+        color: tmpl.color,
+        assignedTo: null,
+        status: "open"
+      });
+    });
+  });
+  const assign = (d, l, eid) => {
+    const s = shifts.find(x => x.day === d && x.label === l);
+    if (s) {
+      s.assignedTo = eid;
+      s.status = "taken";
+    }
+  };
+  assign("Fri", "Morning", 10);
+  assign("Fri", "Evening", 10);
+  assign("Sat", "Dinner", 10);
+  assign("Sat", "Morning", 11);
+  assign("Sat", "Lunch", 11);
+  assign("Sun", "Morning", 11);
+  assign("Wed", "Evening", 12);
+  assign("Thu", "Morning", 12);
+  assign("Thu", "Evening", 12);
+  return shifts;
+};
+
+// ─── COMPONENTS ───
+const StatCard = ({
+  label,
+  value,
+  sub,
+  color = COLORS.primary,
+  icon
+}) => /*#__PURE__*/React.createElement("div", {
+  style: {
+    background: "#fff",
+    borderRadius: 12,
+    padding: "20px 16px",
+    boxShadow: "0 1px 3px rgba(0,0,0,0.08)",
+    borderLeft: `4px solid ${color}`,
+    flex: "1 1 200px",
+    minWidth: 180
+  }
+}, /*#__PURE__*/React.createElement("div", {
+  style: {
+    fontSize: 12,
+    color: COLORS.textSecondary,
+    fontWeight: 600,
+    textTransform: "uppercase",
+    letterSpacing: 0.5
+  }
+}, label), /*#__PURE__*/React.createElement("div", {
+  style: {
+    fontSize: 28,
+    fontWeight: 700,
+    color: COLORS.textPrimary,
+    margin: "4px 0"
+  }
+}, value), sub && /*#__PURE__*/React.createElement("div", {
+  style: {
+    fontSize: 12,
+    color: COLORS.textSecondary
+  }
+}, sub));
+const LoginScreen = ({
+  onLogin
+}) => {
+  const [empLogin, setEmpLogin] = useState(null);
+  const testEmps = INITIAL_EMPLOYEES.filter(e => e.type === "Part Time" || e.id === 1 || e.id === 9);
+  return /*#__PURE__*/React.createElement("div", {
+    style: {
+      minHeight: "100vh",
+      background: "linear-gradient(135deg,#0D47A1 0%,#1565C0 50%,#1E88E5 100%)",
+      display: "flex",
+      alignItems: "center",
+      justifyContent: "center",
+      padding: 20
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      background: "#fff",
+      borderRadius: 16,
+      padding: 40,
+      width: "100%",
+      maxWidth: 520,
+      boxShadow: "0 20px 60px rgba(0,0,0,0.3)"
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      textAlign: "center",
+      marginBottom: 32
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontSize: 36,
+      fontWeight: 800,
+      color: COLORS.primary
+    }
+  }, "QualPay"), /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontSize: 14,
+      color: COLORS.textSecondary,
+      marginTop: 4
+    }
+  }, "QualSharp Restaurant \xB7 Employee Portal")), /*#__PURE__*/React.createElement("button", {
+    onClick: () => onLogin("admin", null),
+    style: {
+      width: "100%",
+      padding: "14px",
+      background: COLORS.primary,
+      color: "#fff",
+      border: "none",
+      borderRadius: 10,
+      fontSize: 16,
+      fontWeight: 600,
+      cursor: "pointer",
+      marginBottom: 24
+    }
+  }, "Admin Login"), /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontSize: 13,
+      color: COLORS.textSecondary,
+      textAlign: "center",
+      marginBottom: 16,
+      fontWeight: 600,
+      textTransform: "uppercase",
+      letterSpacing: 1
+    }
+  }, "Employee Login"), /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "grid",
+      gridTemplateColumns: "repeat(auto-fill,minmax(140px,1fr))",
+      gap: 10
+    }
+  }, testEmps.map(emp => /*#__PURE__*/React.createElement("div", {
+    key: emp.id,
+    onClick: () => setEmpLogin(emp),
+    style: {
+      padding: 12,
+      border: `2px solid ${empLogin?.id === emp.id ? COLORS.primary : COLORS.border}`,
+      borderRadius: 10,
+      cursor: "pointer",
+      textAlign: "center",
+      background: empLogin?.id === emp.id ? "#E3F2FD" : "#fff",
+      transition: "all 0.2s"
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      width: 40,
+      height: 40,
+      borderRadius: "50%",
+      background: emp.type === "Part Time" ? COLORS.partTime : COLORS.fullTime,
+      color: "#fff",
+      display: "flex",
+      alignItems: "center",
+      justifyContent: "center",
+      margin: "0 auto 8px",
+      fontWeight: 700,
+      fontSize: 16
+    }
+  }, emp.name[0]), /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontSize: 13,
+      fontWeight: 600,
+      color: COLORS.textPrimary
+    }
+  }, emp.name), /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontSize: 11,
+      color: COLORS.textSecondary
+    }
+  }, emp.designation, " \xB7 ", emp.type === "Part Time" ? "PT" : "FT")))), empLogin && /*#__PURE__*/React.createElement("button", {
+    onClick: () => onLogin("employee", empLogin),
+    style: {
+      width: "100%",
+      padding: "14px",
+      background: COLORS.success,
+      color: "#fff",
+      border: "none",
+      borderRadius: 10,
+      fontSize: 16,
+      fontWeight: 600,
+      cursor: "pointer",
+      marginTop: 16
+    }
+  }, "Log in as ", empLogin.name)));
+};
+const EmpDashboard = ({
+  currentUser,
+  shifts = []
+}) => {
+  const emp = currentUser;
+  const monthlyGross = Math.round(toMonthly(emp.rate, emp.frequency));
+  const deductions = Math.round(monthlyGross * 0.18);
+  const net = monthlyGross - deductions;
+  const myShifts = shifts.filter(s => s.assignedTo === emp.id && (s.status === "taken" || s.status === "pending_approval"));
+  const myHoursThisWeek = myShifts.reduce((sum, s) => sum + s.hours, 0);
+  const estWeeklyPay = emp.frequency === "hourly" ? Math.round(myHoursThisWeek * emp.rate) : Math.round(monthlyGross / 4.33);
+  const payStubs = [{
+    period: "Mar 1-15",
+    gross: emp.frequency === "hourly" ? Math.round(32 * emp.rate) : Math.round(monthlyGross / 2),
+    net: emp.frequency === "hourly" ? Math.round(32 * emp.rate * 0.82) : Math.round(net / 2),
+    status: "Paid"
+  }, {
+    period: "Mar 16-31",
+    gross: emp.frequency === "hourly" ? Math.round(myHoursThisWeek * emp.rate) : Math.round(monthlyGross / 2),
+    net: emp.frequency === "hourly" ? Math.round(myHoursThisWeek * emp.rate * 0.82) : Math.round(net / 2),
+    status: "Pending"
+  }];
+  return /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("div", {
+    style: {
+      marginBottom: 24
+    }
+  }, /*#__PURE__*/React.createElement("h2", {
+    style: {
+      fontSize: 24,
+      fontWeight: 700,
+      color: COLORS.textPrimary
+    }
+  }, "Welcome, ", emp.name), /*#__PURE__*/React.createElement("p", {
+    style: {
+      color: COLORS.textSecondary,
+      fontSize: 14
+    }
+  }, emp.designation, " \xB7 ", emp.department, " \xB7 ", emp.type)), /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "flex",
+      gap: 16,
+      flexWrap: "wrap",
+      marginBottom: 24
+    }
+  }, /*#__PURE__*/React.createElement(StatCard, {
+    label: emp.frequency === "hourly" ? "Hourly Rate" : "Monthly Gross",
+    value: emp.frequency === "hourly" ? `$${emp.rate}/hr` : `$${monthlyGross.toLocaleString()}`,
+    color: COLORS.primary
+  }), /*#__PURE__*/React.createElement(StatCard, {
+    label: "Shifts This Week",
+    value: myShifts.length,
+    sub: `${myHoursThisWeek} hours`,
+    color: COLORS.accent
+  }), /*#__PURE__*/React.createElement(StatCard, {
+    label: emp.frequency === "hourly" ? "Est. Weekly Pay" : "Net Monthly",
+    value: `$${(emp.frequency === "hourly" ? estWeeklyPay : net).toLocaleString()}`,
+    color: COLORS.success
+  }), /*#__PURE__*/React.createElement(StatCard, {
+    label: "PTO Balance",
+    value: "3 days",
+    sub: "24 hours available",
+    color: COLORS.warning
+  })), /*#__PURE__*/React.createElement("div", {
+    style: {
+      background: "#fff",
+      borderRadius: 12,
+      padding: 20,
+      boxShadow: "0 1px 3px rgba(0,0,0,0.08)"
+    }
+  }, /*#__PURE__*/React.createElement("h3", {
+    style: {
+      fontSize: 16,
+      fontWeight: 700,
+      marginBottom: 16,
+      color: COLORS.textPrimary
+    }
+  }, "Recent Pay Stubs"), /*#__PURE__*/React.createElement("table", {
+    style: {
+      width: "100%",
+      borderCollapse: "collapse"
+    }
+  }, /*#__PURE__*/React.createElement("thead", null, /*#__PURE__*/React.createElement("tr", {
+    style: {
+      borderBottom: `2px solid ${COLORS.border}`
+    }
+  }, /*#__PURE__*/React.createElement("th", {
+    style: {
+      textAlign: "left",
+      padding: 10,
+      fontSize: 12,
+      color: COLORS.textSecondary
+    }
+  }, "Period"), /*#__PURE__*/React.createElement("th", {
+    style: {
+      textAlign: "right",
+      padding: 10,
+      fontSize: 12,
+      color: COLORS.textSecondary
+    }
+  }, "Gross"), /*#__PURE__*/React.createElement("th", {
+    style: {
+      textAlign: "right",
+      padding: 10,
+      fontSize: 12,
+      color: COLORS.textSecondary
+    }
+  }, "Net"), /*#__PURE__*/React.createElement("th", {
+    style: {
+      textAlign: "right",
+      padding: 10,
+      fontSize: 12,
+      color: COLORS.textSecondary
+    }
+  }, "Status"))), /*#__PURE__*/React.createElement("tbody", null, payStubs.map((p, i) => /*#__PURE__*/React.createElement("tr", {
+    key: i,
+    style: {
+      borderBottom: `1px solid ${COLORS.border}`
+    }
+  }, /*#__PURE__*/React.createElement("td", {
+    style: {
+      padding: 10,
+      fontSize: 14
+    }
+  }, p.period), /*#__PURE__*/React.createElement("td", {
+    style: {
+      padding: 10,
+      fontSize: 14,
+      textAlign: "right"
+    }
+  }, "$", p.gross.toLocaleString()), /*#__PURE__*/React.createElement("td", {
+    style: {
+      padding: 10,
+      fontSize: 14,
+      textAlign: "right",
+      fontWeight: 600
+    }
+  }, "$", p.net.toLocaleString()), /*#__PURE__*/React.createElement("td", {
+    style: {
+      padding: 10,
+      textAlign: "right"
+    }
+  }, /*#__PURE__*/React.createElement("span", {
+    style: {
+      padding: "4px 10px",
+      borderRadius: 20,
+      fontSize: 12,
+      fontWeight: 600,
+      background: p.status === "Paid" ? "#E8F5E9" : "#FFF8E1",
+      color: p.status === "Paid" ? COLORS.success : COLORS.warning
+    }
+  }, p.status))))))));
+};
+const EmpShiftsScreen = ({
+  currentUser,
+  shifts = [],
+  onClaimShift,
+  onDropShift
+}) => {
+  const emp = currentUser;
+  if (!emp) return /*#__PURE__*/React.createElement("div", null, "Please log in");
+  const myShifts = shifts.filter(s => s.assignedTo === emp.id);
+  const openShifts = shifts.filter(s => s.status === "open");
+  const totalHours = myShifts.filter(s => s.status === "taken").reduce((sum, s) => sum + s.hours, 0);
+  const estPay = emp.frequency === "hourly" ? Math.round(totalHours * emp.rate) : null;
+  return /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("h2", {
+    style: {
+      fontSize: 24,
+      fontWeight: 700,
+      marginBottom: 20,
+      color: COLORS.textPrimary
+    }
+  }, "My Shifts"), /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "flex",
+      gap: 16,
+      flexWrap: "wrap",
+      marginBottom: 24
+    }
+  }, /*#__PURE__*/React.createElement(StatCard, {
+    label: "Assigned Shifts",
+    value: myShifts.filter(s => s.status === "taken").length,
+    color: COLORS.primary
+  }), /*#__PURE__*/React.createElement(StatCard, {
+    label: "Pending Approval",
+    value: myShifts.filter(s => s.status === "pending_approval").length,
+    color: COLORS.warning
+  }), /*#__PURE__*/React.createElement(StatCard, {
+    label: "Hours This Week",
+    value: totalHours,
+    color: COLORS.accent
+  }), estPay !== null && /*#__PURE__*/React.createElement(StatCard, {
+    label: "Est. Pay",
+    value: `$${estPay}`,
+    color: COLORS.success
+  })), /*#__PURE__*/React.createElement("div", {
+    style: {
+      background: "#fff",
+      borderRadius: 12,
+      padding: 20,
+      boxShadow: "0 1px 3px rgba(0,0,0,0.08)",
+      marginBottom: 24
+    }
+  }, /*#__PURE__*/React.createElement("h3", {
+    style: {
+      fontSize: 16,
+      fontWeight: 700,
+      marginBottom: 16
+    }
+  }, "My Assigned Shifts"), myShifts.length === 0 ? /*#__PURE__*/React.createElement("p", {
+    style: {
+      color: COLORS.textSecondary
+    }
+  }, "No shifts assigned yet. Pick up shifts below!") : /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "grid",
+      gap: 12
+    }
+  }, myShifts.map(s => /*#__PURE__*/React.createElement("div", {
+    key: s.id,
+    style: {
+      display: "flex",
+      alignItems: "center",
+      justifyContent: "space-between",
+      padding: 14,
+      border: `1px solid ${COLORS.border}`,
+      borderRadius: 10,
+      borderLeft: `4px solid ${s.color}`
+    }
+  }, /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontWeight: 600,
+      fontSize: 14
+    }
+  }, s.day, " ", s.date, " \xB7 ", s.label), /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontSize: 12,
+      color: COLORS.textSecondary
+    }
+  }, s.time, " \xB7 ", s.hours, "h")), /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "flex",
+      alignItems: "center",
+      gap: 10
+    }
+  }, /*#__PURE__*/React.createElement("span", {
+    style: {
+      padding: "4px 10px",
+      borderRadius: 20,
+      fontSize: 11,
+      fontWeight: 600,
+      background: s.status === "taken" ? "#E8F5E9" : "#FFF8E1",
+      color: s.status === "taken" ? COLORS.success : COLORS.warning
+    }
+  }, s.status === "taken" ? "Confirmed" : "Pending"), /*#__PURE__*/React.createElement("button", {
+    onClick: () => onDropShift(s.id),
+    style: {
+      padding: "6px 14px",
+      background: COLORS.error,
+      color: "#fff",
+      border: "none",
+      borderRadius: 8,
+      fontSize: 12,
+      fontWeight: 600,
+      cursor: "pointer"
+    }
+  }, "Release")))))), /*#__PURE__*/React.createElement("div", {
+    style: {
+      background: "#fff",
+      borderRadius: 12,
+      padding: 20,
+      boxShadow: "0 1px 3px rgba(0,0,0,0.08)"
+    }
+  }, /*#__PURE__*/React.createElement("h3", {
+    style: {
+      fontSize: 16,
+      fontWeight: 700,
+      marginBottom: 16
+    }
+  }, "Available Shifts \u2014 Pick Up"), openShifts.length === 0 ? /*#__PURE__*/React.createElement("p", {
+    style: {
+      color: COLORS.textSecondary
+    }
+  }, "All shifts are taken this week!") : /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "grid",
+      gap: 12
+    }
+  }, openShifts.map(s => /*#__PURE__*/React.createElement("div", {
+    key: s.id,
+    style: {
+      display: "flex",
+      alignItems: "center",
+      justifyContent: "space-between",
+      padding: 14,
+      border: `1px solid ${COLORS.border}`,
+      borderRadius: 10,
+      borderLeft: `4px solid ${s.color}`
+    }
+  }, /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontWeight: 600,
+      fontSize: 14
+    }
+  }, s.day, " ", s.date, " \xB7 ", s.label), /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontSize: 12,
+      color: COLORS.textSecondary
+    }
+  }, s.time, " \xB7 ", s.hours, "h", emp.frequency === "hourly" ? ` · $${Math.round(s.hours * emp.rate)}` : "")), /*#__PURE__*/React.createElement("button", {
+    onClick: () => onClaimShift(s.id),
+    style: {
+      padding: "8px 18px",
+      background: COLORS.primary,
+      color: "#fff",
+      border: "none",
+      borderRadius: 8,
+      fontSize: 13,
+      fontWeight: 600,
+      cursor: "pointer"
+    }
+  }, "Assign to Me"))))));
+};
+const EmpPayStubs = ({
+  currentUser
+}) => {
+  const emp = currentUser;
+  const mg = Math.round(toMonthly(emp.rate, emp.frequency));
+  const stubs = [{
+    period: "Mar 1-15, 2026",
+    hours: emp.frequency === "hourly" ? 32 : 80,
+    gross: emp.frequency === "hourly" ? Math.round(32 * emp.rate) : Math.round(mg / 2),
+    deductions: emp.frequency === "hourly" ? Math.round(32 * emp.rate * 0.18) : Math.round(mg / 2 * 0.18),
+    status: "Paid"
+  }, {
+    period: "Feb 16-28, 2026",
+    hours: emp.frequency === "hourly" ? 28 : 80,
+    gross: emp.frequency === "hourly" ? Math.round(28 * emp.rate) : Math.round(mg / 2),
+    deductions: emp.frequency === "hourly" ? Math.round(28 * emp.rate * 0.18) : Math.round(mg / 2 * 0.18),
+    status: "Paid"
+  }, {
+    period: "Feb 1-15, 2026",
+    hours: emp.frequency === "hourly" ? 35 : 80,
+    gross: emp.frequency === "hourly" ? Math.round(35 * emp.rate) : Math.round(mg / 2),
+    deductions: emp.frequency === "hourly" ? Math.round(35 * emp.rate * 0.18) : Math.round(mg / 2 * 0.18),
+    status: "Paid"
+  }];
+  return /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("h2", {
+    style: {
+      fontSize: 24,
+      fontWeight: 700,
+      marginBottom: 20
+    }
+  }, "My Pay Stubs"), /*#__PURE__*/React.createElement("div", {
+    style: {
+      background: "#fff",
+      borderRadius: 12,
+      padding: 20,
+      boxShadow: "0 1px 3px rgba(0,0,0,0.08)"
+    }
+  }, /*#__PURE__*/React.createElement("table", {
+    style: {
+      width: "100%",
+      borderCollapse: "collapse"
+    }
+  }, /*#__PURE__*/React.createElement("thead", null, /*#__PURE__*/React.createElement("tr", {
+    style: {
+      borderBottom: `2px solid ${COLORS.border}`
+    }
+  }, /*#__PURE__*/React.createElement("th", {
+    style: {
+      textAlign: "left",
+      padding: 10,
+      fontSize: 12,
+      color: COLORS.textSecondary
+    }
+  }, "Period"), /*#__PURE__*/React.createElement("th", {
+    style: {
+      textAlign: "right",
+      padding: 10,
+      fontSize: 12,
+      color: COLORS.textSecondary
+    }
+  }, "Hours"), /*#__PURE__*/React.createElement("th", {
+    style: {
+      textAlign: "right",
+      padding: 10,
+      fontSize: 12,
+      color: COLORS.textSecondary
+    }
+  }, "Gross"), /*#__PURE__*/React.createElement("th", {
+    style: {
+      textAlign: "right",
+      padding: 10,
+      fontSize: 12,
+      color: COLORS.textSecondary
+    }
+  }, "Deductions"), /*#__PURE__*/React.createElement("th", {
+    style: {
+      textAlign: "right",
+      padding: 10,
+      fontSize: 12,
+      color: COLORS.textSecondary
+    }
+  }, "Net"), /*#__PURE__*/React.createElement("th", {
+    style: {
+      textAlign: "right",
+      padding: 10,
+      fontSize: 12,
+      color: COLORS.textSecondary
+    }
+  }, "Status"))), /*#__PURE__*/React.createElement("tbody", null, stubs.map((s, i) => /*#__PURE__*/React.createElement("tr", {
+    key: i,
+    style: {
+      borderBottom: `1px solid ${COLORS.border}`
+    }
+  }, /*#__PURE__*/React.createElement("td", {
+    style: {
+      padding: 10,
+      fontSize: 14
+    }
+  }, s.period), /*#__PURE__*/React.createElement("td", {
+    style: {
+      padding: 10,
+      textAlign: "right"
+    }
+  }, s.hours), /*#__PURE__*/React.createElement("td", {
+    style: {
+      padding: 10,
+      textAlign: "right"
+    }
+  }, "$", s.gross.toLocaleString()), /*#__PURE__*/React.createElement("td", {
+    style: {
+      padding: 10,
+      textAlign: "right",
+      color: COLORS.error
+    }
+  }, "$", s.deductions.toLocaleString()), /*#__PURE__*/React.createElement("td", {
+    style: {
+      padding: 10,
+      textAlign: "right",
+      fontWeight: 700
+    }
+  }, "$", (s.gross - s.deductions).toLocaleString()), /*#__PURE__*/React.createElement("td", {
+    style: {
+      padding: 10,
+      textAlign: "right"
+    }
+  }, /*#__PURE__*/React.createElement("span", {
+    style: {
+      padding: "4px 10px",
+      borderRadius: 20,
+      fontSize: 12,
+      fontWeight: 600,
+      background: "#E8F5E9",
+      color: COLORS.success
+    }
+  }, s.status))))))));
+};
+
+// ─── MAIN APP ───
+const QualPayApp = () => {
+  const [screen, setScreen] = useState("login");
+  const [role, setRole] = useState(null);
+  const [currentUser, setCurrentUser] = useState(null);
+  const [activeNav, setActiveNav] = useState("emp-dashboard");
+  const [shifts, setShifts] = useState(generateWeekShifts);
+  const handleLogin = (r, empObj) => {
+    setRole(r);
+    setCurrentUser(empObj);
+    setScreen("app");
+    setActiveNav(r === "admin" ? "dashboard" : "emp-dashboard");
+  };
+  const handleLogout = () => {
+    setScreen("login");
+    setRole(null);
+    setCurrentUser(null);
+  };
+  const handleClaimShift = shiftId => {
+    setShifts(prev => prev.map(s => s.id === shiftId ? {
+      ...s,
+      assignedTo: currentUser.id,
+      status: currentUser.type === "Part Time" ? "pending_approval" : "taken"
+    } : s));
+  };
+  const handleDropShift = shiftId => {
+    setShifts(prev => prev.map(s => s.id === shiftId ? {
+      ...s,
+      assignedTo: null,
+      status: "open"
+    } : s));
+  };
+  if (screen === "login") return /*#__PURE__*/React.createElement(LoginScreen, {
+    onLogin: handleLogin
+  });
+  const empMenu = [{
+    id: "emp-dashboard",
+    label: "My Dashboard",
+    icon: "D"
+  }, {
+    id: "emp-shifts",
+    label: "My Shifts",
+    icon: "S"
+  }, {
+    id: "emp-pay",
+    label: "My Pay Stubs",
+    icon: "P"
+  }];
+  const renderContent = () => {
+    switch (activeNav) {
+      case "emp-dashboard":
+        return /*#__PURE__*/React.createElement(EmpDashboard, {
+          currentUser: currentUser,
+          shifts: shifts
+        });
+      case "emp-shifts":
+        return /*#__PURE__*/React.createElement(EmpShiftsScreen, {
+          currentUser: currentUser,
+          shifts: shifts,
+          onClaimShift: handleClaimShift,
+          onDropShift: handleDropShift
+        });
+      case "emp-pay":
+        return /*#__PURE__*/React.createElement(EmpPayStubs, {
+          currentUser: currentUser
+        });
+      default:
+        return /*#__PURE__*/React.createElement(EmpDashboard, {
+          currentUser: currentUser,
+          shifts: shifts
+        });
+    }
+  };
+  return /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "flex",
+      height: "100vh",
+      background: COLORS.bg
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      width: 240,
+      background: "linear-gradient(180deg,#0D47A1 0%,#1565C0 100%)",
+      color: "#fff",
+      display: "flex",
+      flexDirection: "column",
+      flexShrink: 0
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      padding: "24px 20px",
+      borderBottom: "1px solid rgba(255,255,255,0.1)"
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontSize: 22,
+      fontWeight: 800
+    }
+  }, "QualPay"), /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontSize: 11,
+      opacity: 0.7,
+      marginTop: 2
+    }
+  }, currentUser ? currentUser.name : "Employee Portal")), /*#__PURE__*/React.createElement("nav", {
+    style: {
+      flex: 1,
+      padding: "16px 12px"
+    }
+  }, empMenu.map(item => /*#__PURE__*/React.createElement("div", {
+    key: item.id,
+    onClick: () => setActiveNav(item.id),
+    style: {
+      display: "flex",
+      alignItems: "center",
+      gap: 10,
+      padding: "12px 14px",
+      borderRadius: 10,
+      marginBottom: 4,
+      cursor: "pointer",
+      background: activeNav === item.id ? "rgba(255,255,255,0.15)" : "transparent",
+      fontWeight: activeNav === item.id ? 600 : 400,
+      fontSize: 14,
+      transition: "all 0.2s"
+    }
+  }, /*#__PURE__*/React.createElement("span", {
+    style: {
+      width: 28,
+      height: 28,
+      borderRadius: 8,
+      background: activeNav === item.id ? "rgba(255,255,255,0.2)" : "rgba(255,255,255,0.08)",
+      display: "flex",
+      alignItems: "center",
+      justifyContent: "center",
+      fontSize: 13,
+      fontWeight: 700
+    }
+  }, item.icon), item.label))), /*#__PURE__*/React.createElement("div", {
+    style: {
+      padding: "16px 12px",
+      borderTop: "1px solid rgba(255,255,255,0.1)"
+    }
+  }, /*#__PURE__*/React.createElement("button", {
+    onClick: handleLogout,
+    style: {
+      width: "100%",
+      padding: "10px",
+      background: "rgba(255,255,255,0.1)",
+      color: "#fff",
+      border: "none",
+      borderRadius: 8,
+      fontSize: 13,
+      fontWeight: 600,
+      cursor: "pointer"
+    }
+  }, "Log Out"))), /*#__PURE__*/React.createElement("div", {
+    style: {
+      flex: 1,
+      overflow: "auto",
+      padding: 28
+    }
+  }, renderContent()));
+};
+ReactDOM.createRoot(document.getElementById("root")).render(/*#__PURE__*/React.createElement(QualPayApp, null));</script></body></html>
