@@ -25,4 +25,16 @@ async function getAnthropicApiKey(tenantId = 1) {
   return process.env.ANTHROPIC_API_KEY || null;
 }
 
-module.exports = { getAnthropicApiKey, decrypt };
+/**
+ * Returns the Google Drive API key: checks DB (TenantSetting), then falls back to env var.
+ */
+async function getGoogleApiKey(tenantId = 1) {
+  const { TenantSetting } = require('../models');
+  const setting = await TenantSetting.findOne({ where: { tenantId, key: 'google_api_key' } });
+  if (setting && setting.value) {
+    return decrypt(setting.value);
+  }
+  return process.env.GOOGLE_API_KEY || null;
+}
+
+module.exports = { getAnthropicApiKey, getGoogleApiKey, decrypt };
