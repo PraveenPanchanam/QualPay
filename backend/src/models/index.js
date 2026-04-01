@@ -9,6 +9,7 @@ const Vendor = require('./Vendor');
 const ItemCatalog = require('./ItemCatalog');
 const Purchase = require('./Purchase');
 const PurchaseItem = require('./PurchaseItem');
+const TenantSetting = require('./TenantSetting');
 
 // Define associations
 Employee.hasMany(Shift, { foreignKey: 'assignedTo', as: 'shifts' });
@@ -50,6 +51,9 @@ PurchaseItem.belongsTo(Purchase, { foreignKey: 'purchaseId', as: 'purchase' });
 ItemCatalog.hasMany(PurchaseItem, { foreignKey: 'itemId', as: 'purchaseItems' });
 PurchaseItem.belongsTo(ItemCatalog, { foreignKey: 'itemId', as: 'catalogItem' });
 
+Tenant.hasMany(TenantSetting, { foreignKey: 'tenantId', as: 'settings' });
+TenantSetting.belongsTo(Tenant, { foreignKey: 'tenantId', as: 'tenant' });
+
 module.exports = {
   Employee,
   Shift,
@@ -62,4 +66,5 @@ module.exports = {
   ItemCatalog,
   Purchase,
   PurchaseItem,
+  TenantSetting,
 };

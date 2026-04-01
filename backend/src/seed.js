@@ -121,13 +121,13 @@ async function seed() {
       const ALL_FEATURES = [
         'dashboard', 'employees', 'shifts', 'hours', 'payroll', 'payimpact', 'whatif', 'leave', 'reports',
         'inventory', 'cost_analytics',
-        'settings',
+        'settings', 'inventory_settings',
         'emp_dashboard', 'emp_shifts', 'emp_clock', 'emp_timesheet', 'emp_paystubs', 'emp_leave',
       ];
 
       const ROLE_CONFIGS = {
         Admin: ALL_FEATURES, // all 18
-        Manager: ['dashboard', 'employees', 'shifts', 'hours', 'payroll', 'payimpact', 'whatif', 'leave', 'reports', 'inventory', 'cost_analytics'], // 11
+        Manager: ['dashboard', 'employees', 'shifts', 'hours', 'payroll', 'payimpact', 'whatif', 'leave', 'reports', 'inventory', 'cost_analytics', 'inventory_settings'], // 12
         'Head Chef': ['shifts', 'inventory'], // 2
         Staff: ['emp_dashboard', 'emp_shifts', 'emp_clock', 'emp_timesheet', 'emp_paystubs', 'emp_leave'], // 6
       };

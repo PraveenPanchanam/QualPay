@@ -21,6 +21,7 @@ const itemsRouter = require('./routes/items');
 const purchasesRouter = require('./routes/purchases');
 const analyticsRouter = require('./routes/analytics');
 const receiptsRouter = require('./routes/receipts');
+const settingsRouter = require('./routes/settings');
 
 const app = express();
 const PORT = process.env.PORT || 3001;
@@ -48,6 +49,7 @@ app.use('/api/items', itemsRouter);
 app.use('/api/purchases', purchasesRouter);
 app.use('/api/analytics', analyticsRouter);
 app.use('/api/receipts', receiptsRouter);
+app.use('/api/settings', settingsRouter);
 
 // Static file serving for receipt images
 app.use('/receipts', express.static('/app/receipts'));

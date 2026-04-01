@@ -5,6 +5,7 @@ const { Role, RolePrivilege } = require('../models');
 const ALL_FEATURES = [
   'dashboard', 'employees', 'shifts', 'hours', 'payroll', 'payimpact',
   'whatif', 'leave', 'reports', 'inventory', 'cost_analytics', 'settings',
+  'inventory_settings',
   'emp_dashboard', 'emp_shifts', 'emp_clock', 'emp_timesheet', 'emp_paystubs', 'emp_leave',
 ];
 
