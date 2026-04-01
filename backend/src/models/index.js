@@ -48,6 +48,8 @@ Purchase.belongsTo(Employee, { foreignKey: 'purchasedBy', as: 'purchaser' });
 Purchase.hasMany(PurchaseItem, { foreignKey: 'purchaseId', as: 'items', onDelete: 'CASCADE' });
 PurchaseItem.belongsTo(Purchase, { foreignKey: 'purchaseId', as: 'purchase' });
 
+ItemCatalog.belongsTo(Vendor, { foreignKey: 'lastVendorId', as: 'lastVendor' });
+
 ItemCatalog.hasMany(PurchaseItem, { foreignKey: 'itemId', as: 'purchaseItems' });
 PurchaseItem.belongsTo(ItemCatalog, { foreignKey: 'itemId', as: 'catalogItem' });
 

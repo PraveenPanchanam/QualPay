@@ -21,7 +21,7 @@ router.get('/', async (req, res) => {
       where,
       include: [
         { model: Vendor, as: 'vendor' },
-        { model: PurchaseItem, as: 'items' },
+        { model: PurchaseItem, as: 'items', include: [{ model: ItemCatalog, as: 'catalogItem' }] },
       ],
       order: [['date', 'DESC']],
     });
@@ -80,21 +80,53 @@ router.post('/', async (req, res) => {
     if (items && items.length > 0) {
       const purchaseItems = items.map((item) => ({
         purchaseId: purchase.id,
-        itemId: item.itemId,
+        itemId: item.itemId || (item.catalogItem && item.catalogItem.id) || null,
         quantity: item.quantity,
         unit: item.unit,
         unitPrice: item.unitPrice,
         totalPrice: item.totalPrice,
-        rawName: item.rawName,
+        rawName: item.rawName || item.name || null,
+        rawDescription: item.rawDescription || item.description || null,
+        upc: item.upc || null,
+        sku: item.sku || null,
+        brand: item.brand || null,
+        size: item.size || null,
       }));
-      await PurchaseItem.bulkCreate(purchaseItems);
+      const createdPurchaseItems = await PurchaseItem.bulkCreate(purchaseItems);
+
+      // Update catalog cost tracking for each item
+      for (const item of createdPurchaseItems) {
+        if (!item.itemId) continue;
+        const catalogItem = await ItemCatalog.findByPk(item.itemId);
+        if (!catalogItem) continue;
+
+        // Get all purchase prices for this item
+        const allPrices = await PurchaseItem.findAll({
+          where: { itemId: item.itemId, unitPrice: { [Op.not]: null } },
+          attributes: ['unitPrice'],
+        });
+        const prices = allPrices.map(p => Number(p.unitPrice)).filter(p => p > 0);
+
+        const updates = {
+          lastPurchasePrice: Number(item.unitPrice) || null,
+          lastPurchaseDate: purchase.date,
+          lastVendorId: purchase.vendorId,
+          totalPurchaseCount: prices.length,
+        };
+        if (prices.length > 0) {
+          updates.avgPurchasePrice = Math.round((prices.reduce((s, p) => s + p, 0) / prices.length) * 100) / 100;
+          updates.minPurchasePrice = Math.min(...prices);
+          updates.maxPurchasePrice = Math.max(...prices);
+        }
+        await catalogItem.update(updates);
+      }
     }
 
     // Re-fetch with associations to return complete data
     const created = await Purchase.findByPk(purchase.id, {
       include: [
         { model: Vendor, as: 'vendor' },
-        { model: PurchaseItem, as: 'items' },
+        { model: PurchaseItem, as: 'items', include: [{ model: ItemCatalog, as: 'catalogItem' }] },
       ],
     });
 

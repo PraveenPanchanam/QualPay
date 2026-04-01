@@ -221,11 +221,34 @@ function PurchasesTab() {
           {(expandedPurchase.items || expandedPurchase.lineItems || []).length > 0 && (
             <Table
               columns={[
-                { label: 'Item', key: 'name', render: (r) => r.name || r.itemName || '-' },
+                { label: 'Item', render: (r) => {
+                  const name = r.rawName || (r.catalogItem && r.catalogItem.name) || r.name || '-';
+                  const desc = r.rawDescription || (r.catalogItem && r.catalogItem.description) || '';
+                  const brand = r.brand || (r.catalogItem && r.catalogItem.brand) || '';
+                  return (
+                    <div>
+                      <div style={{ fontWeight: 600 }}>{name}</div>
+                      {desc && desc !== name && <div style={{ fontSize: 11, color: '#757575' }}>{desc}</div>}
+                      {brand && <div style={{ fontSize: 11, color: '#1565C0' }}>{brand}</div>}
+                    </div>
+                  );
+                }},
+                { label: 'SKU/UPC', render: (r) => {
+                  const sku = r.sku || (r.catalogItem && r.catalogItem.sku) || '';
+                  const upc = r.upc || (r.catalogItem && r.catalogItem.upc) || '';
+                  return (
+                    <div style={{ fontSize: 12 }}>
+                      {sku && <div>SKU: {sku}</div>}
+                      {upc && <div>UPC: {upc}</div>}
+                      {!sku && !upc && '-'}
+                    </div>
+                  );
+                }},
+                { label: 'Size', render: (r) => r.size || (r.catalogItem && r.catalogItem.defaultSize) || '-' },
                 { label: 'Qty', key: 'quantity' },
                 { label: 'Unit', key: 'unit', render: (r) => r.unit || '-' },
                 { label: 'Unit Price', key: 'unitPrice', render: (r) => fmt$(r.unitPrice) },
-                { label: 'Total', key: 'total', render: (r) => fmt$(r.total || (r.quantity * r.unitPrice)) },
+                { label: 'Total', key: 'total', render: (r) => fmt$(r.totalPrice || r.total || (Number(r.quantity) * Number(r.unitPrice))) },
               ]}
               data={expandedPurchase.items || expandedPurchase.lineItems || []}
             />
@@ -403,16 +426,53 @@ function ItemCatalogTab() {
               ) : (
                 /* Display mode */
                 <div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
                     <div style={{ fontSize: 16, fontWeight: 600, color: COLORS.textPrimary }}>{item.name}</div>
                     {item.isNew && <Badge text="NEW" color={COLORS.accent} />}
                   </div>
-                  <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                  {item.description && item.description !== item.name && (
+                    <div style={{ fontSize: 12, color: COLORS.textSecondary, marginBottom: 4 }}>{item.description}</div>
+                  )}
+                  {item.brand && (
+                    <div style={{ fontSize: 12, color: COLORS.primary, marginBottom: 4 }}>{item.brand}</div>
+                  )}
+                  <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginBottom: 4 }}>
                     {item.category && <Badge text={item.category} color={COLORS.primary} />}
-                    {item.unit && (
-                      <span style={{ fontSize: 13, color: COLORS.textSecondary }}>Unit: {item.unit}</span>
-                    )}
+                    {item.defaultUnit && <span style={{ fontSize: 12, color: COLORS.textSecondary }}>Unit: {item.defaultUnit}</span>}
+                    {item.defaultSize && <span style={{ fontSize: 12, color: COLORS.textSecondary }}>Size: {item.defaultSize}</span>}
                   </div>
+                  {(item.upc || item.sku) && (
+                    <div style={{ fontSize: 11, color: COLORS.textSecondary }}>
+                      {item.sku && <span>SKU: {item.sku} </span>}
+                      {item.upc && <span>UPC: {item.upc}</span>}
+                    </div>
+                  )}
+                  {/* Cost info */}
+                  {item.lastPurchasePrice && (
+                    <div style={{ marginTop: 8, padding: '8px 10px', background: '#F5F5F5', borderRadius: 6 }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13 }}>
+                        <span style={{ color: COLORS.textSecondary }}>Last Price</span>
+                        <span style={{ fontWeight: 700 }}>${Number(item.lastPurchasePrice).toFixed(2)}</span>
+                      </div>
+                      {item.avgPurchasePrice && (
+                        <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, marginTop: 2 }}>
+                          <span style={{ color: COLORS.textSecondary }}>Avg Price</span>
+                          <span>${Number(item.avgPurchasePrice).toFixed(2)}</span>
+                        </div>
+                      )}
+                      {item.minPurchasePrice && item.maxPurchasePrice && (
+                        <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, marginTop: 2 }}>
+                          <span style={{ color: COLORS.textSecondary }}>Range</span>
+                          <span>${Number(item.minPurchasePrice).toFixed(2)} - ${Number(item.maxPurchasePrice).toFixed(2)}</span>
+                        </div>
+                      )}
+                      {item.lastPurchaseDate && (
+                        <div style={{ fontSize: 11, color: COLORS.textSecondary, marginTop: 4 }}>
+                          Last purchased: {item.lastPurchaseDate}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
             </Card>
