@@ -7,6 +7,8 @@ const Role = require('./Role');
 const RolePrivilege = require('./RolePrivilege');
 const Vendor = require('./Vendor');
 const ItemCatalog = require('./ItemCatalog');
+const Purchase = require('./Purchase');
+const PurchaseItem = require('./PurchaseItem');
 
 // Define associations
 Employee.hasMany(Shift, { foreignKey: 'assignedTo', as: 'shifts' });
@@ -33,6 +35,21 @@ Vendor.belongsTo(Tenant, { foreignKey: 'tenantId', as: 'tenant' });
 Tenant.hasMany(ItemCatalog, { foreignKey: 'tenantId', as: 'items' });
 ItemCatalog.belongsTo(Tenant, { foreignKey: 'tenantId', as: 'tenant' });
 
+Tenant.hasMany(Purchase, { foreignKey: 'tenantId', as: 'purchases' });
+Purchase.belongsTo(Tenant, { foreignKey: 'tenantId', as: 'tenant' });
+
+Vendor.hasMany(Purchase, { foreignKey: 'vendorId', as: 'purchases' });
+Purchase.belongsTo(Vendor, { foreignKey: 'vendorId', as: 'vendor' });
+
+Employee.hasMany(Purchase, { foreignKey: 'purchasedBy', as: 'purchases' });
+Purchase.belongsTo(Employee, { foreignKey: 'purchasedBy', as: 'purchaser' });
+
+Purchase.hasMany(PurchaseItem, { foreignKey: 'purchaseId', as: 'items', onDelete: 'CASCADE' });
+PurchaseItem.belongsTo(Purchase, { foreignKey: 'purchaseId', as: 'purchase' });
+
+ItemCatalog.hasMany(PurchaseItem, { foreignKey: 'itemId', as: 'purchaseItems' });
+PurchaseItem.belongsTo(ItemCatalog, { foreignKey: 'itemId', as: 'catalogItem' });
+
 module.exports = {
   Employee,
   Shift,
@@ -43,4 +60,6 @@ module.exports = {
   RolePrivilege,
   Vendor,
   ItemCatalog,
+  Purchase,
+  PurchaseItem,
 };
