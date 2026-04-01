@@ -19,6 +19,7 @@ import EmpDashboard from './components/EmpDashboard';
 import EmpShiftsScreen from './components/EmpShiftsScreen';
 import EmpClockScreen from './components/EmpClockScreen';
 import CostAnalyticsScreen from './components/CostAnalyticsScreen';
+import InventorySettingsScreen from './components/InventorySettingsScreen';
 
 /* ─── Module Config (Admin / Manager) ─── */
 const MODULES = {
@@ -43,6 +44,7 @@ const MODULES = {
     features: [
       { id: 'inventory',      label: 'Inventory',      icon: '\u{1F4E6}', feature: 'inventory' },
       { id: 'cost_analytics', label: 'Cost Analytics',  icon: '\u{1F4CA}', feature: 'cost_analytics' },
+      { id: 'inventory_settings', label: 'Settings', icon: '\u2699\uFE0F', feature: 'inventory_settings' },
     ],
   },
   settings: {
@@ -403,6 +405,8 @@ export default function App() {
         return <InventoryScreen />;
       case 'cost_analytics':
         return <CostAnalyticsScreen />;
+      case 'inventory_settings':
+        return <InventorySettingsScreen />;
 
       // Employee screens
       case 'mydashboard':
