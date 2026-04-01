@@ -113,6 +113,11 @@ const InventorySettingsScreen = () => {
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState(null); // { ok, msg }
   const [saveResult, setSaveResult] = useState(null); // { ok, msg }
+  const [googleApiKey, setGoogleApiKey] = useState("");
+  const [googleKeyConfigured, setGoogleKeyConfigured] = useState(false);
+  const [googleTesting, setGoogleTesting] = useState(false);
+  const [googleTestResult, setGoogleTestResult] = useState(null);
+  const [googleSaveResult, setGoogleSaveResult] = useState(null);
   const [autoCreateVendors, setAutoCreateVendors] = useState(true);
   const [autoCreateItems, setAutoCreateItems] = useState(true);
   const [loading, setLoading] = useState(true);
@@ -131,6 +136,14 @@ const InventorySettingsScreen = () => {
     if (saveResult) return autoClear(setSaveResult);
   }, [saveResult, autoClear]);
 
+  useEffect(() => {
+    if (googleTestResult) return autoClear(setGoogleTestResult);
+  }, [googleTestResult, autoClear]);
+
+  useEffect(() => {
+    if (googleSaveResult) return autoClear(setGoogleSaveResult);
+  }, [googleSaveResult, autoClear]);
+
   /* Load existing settings */
   useEffect(() => {
     (async () => {
@@ -144,6 +157,10 @@ const InventorySettingsScreen = () => {
         if (map.anthropic_api_key) {
           setApiKey(map.anthropic_api_key); // masked value from server
           setKeyConfigured(true);
+        }
+        if (map.google_api_key) {
+          setGoogleApiKey(map.google_api_key); // masked value from server
+          setGoogleKeyConfigured(true);
         }
         if (map.auto_create_vendors !== undefined) {
           setAutoCreateVendors(map.auto_create_vendors === "true");
@@ -192,6 +209,47 @@ const InventorySettingsScreen = () => {
       setSaveResult({ ok: true, msg: "API key saved successfully!" });
     } catch (err) {
       setSaveResult({ ok: false, msg: err.message || "Failed to save." });
+    }
+  };
+
+  /* Test Google API key connection */
+  const handleTestGoogleConnection = async () => {
+    if (!googleApiKey.trim()) {
+      setGoogleTestResult({ ok: false, msg: "Please enter a Google API key first." });
+      return;
+    }
+    setGoogleTesting(true);
+    setGoogleTestResult(null);
+    try {
+      // Save key first, then try listing root to verify it works
+      await api.put("/settings/google_api_key", {
+        value: googleApiKey,
+        isSensitive: true,
+      });
+      const res = await api.get("/gdrive/folder/root");
+      setGoogleTestResult({ ok: true, msg: "Connected to Google Drive successfully!" });
+    } catch (err) {
+      setGoogleTestResult({ ok: false, msg: err.message || "Connection failed. Check your API key." });
+    } finally {
+      setGoogleTesting(false);
+    }
+  };
+
+  /* Save Google API key */
+  const handleSaveGoogleKey = async () => {
+    if (!googleApiKey.trim()) {
+      setGoogleSaveResult({ ok: false, msg: "Please enter a Google API key." });
+      return;
+    }
+    try {
+      await api.put("/settings/google_api_key", {
+        value: googleApiKey,
+        isSensitive: true,
+      });
+      setGoogleKeyConfigured(true);
+      setGoogleSaveResult({ ok: true, msg: "Google API key saved successfully!" });
+    } catch (err) {
+      setGoogleSaveResult({ ok: false, msg: err.message || "Failed to save." });
     }
   };
 
@@ -347,6 +405,126 @@ const InventorySettingsScreen = () => {
               }}
             >
               {saveResult.msg}
+            </div>
+          )}
+        </Card>
+
+        {/* ── Google Drive API Key Card ── */}
+        <Card>
+          <div style={sectionTitleStyle}>Google Drive Integration</div>
+          <div style={sectionSubtitleStyle}>
+            Connect to Google Drive for batch receipt scanning from folders
+          </div>
+
+          {/* Status indicator */}
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              marginBottom: 16,
+              fontSize: 13,
+              color: googleKeyConfigured ? "#2E7D32" : COLORS.textSecondary,
+            }}
+          >
+            <span style={statusDot(googleKeyConfigured)} />
+            {googleKeyConfigured ? "Configured" : "Not configured"}
+          </div>
+
+          {/* Google API Key */}
+          <div style={{ marginBottom: 16 }}>
+            <label style={labelStyle}>Google Drive API Key</label>
+            <div style={{ position: "relative" }}>
+              <span
+                style={{
+                  position: "absolute",
+                  left: 12,
+                  top: "50%",
+                  transform: "translateY(-50%)",
+                  fontSize: 15,
+                  color: COLORS.textSecondary,
+                  pointerEvents: "none",
+                }}
+              >
+                {"\uD83D\uDD12"}
+              </span>
+              <input
+                type="password"
+                value={googleApiKey}
+                onChange={(e) => setGoogleApiKey(e.target.value)}
+                placeholder="AIza..."
+                style={inputStyle}
+              />
+            </div>
+            <div style={{ fontSize: 12, color: COLORS.textSecondary, marginTop: 4 }}>
+              Get your API key from{" "}
+              <a
+                href="https://console.cloud.google.com/apis/credentials"
+                target="_blank"
+                rel="noopener noreferrer"
+                style={{ color: COLORS.primary }}
+              >
+                Google Cloud Console
+              </a>
+              {" "}(enable Drive API)
+            </div>
+          </div>
+
+          {/* Action buttons */}
+          <div style={{ display: "flex", gap: 10, marginBottom: 8 }}>
+            <button
+              onClick={handleTestGoogleConnection}
+              disabled={googleTesting}
+              style={{
+                ...btnBase,
+                background: "transparent",
+                color: COLORS.primary,
+                border: `1.5px solid ${COLORS.primary}`,
+                opacity: googleTesting ? 0.7 : 1,
+              }}
+              onMouseEnter={(e) => { if (!googleTesting) e.target.style.opacity = 0.85; }}
+              onMouseLeave={(e) => { e.target.style.opacity = googleTesting ? 0.7 : 1; }}
+            >
+              {googleTesting && <Spinner />}
+              Test Connection
+            </button>
+            <button
+              onClick={handleSaveGoogleKey}
+              style={{
+                ...btnBase,
+                background: COLORS.primary,
+                color: "#fff",
+                border: "none",
+              }}
+              onMouseEnter={(e) => (e.target.style.opacity = 0.85)}
+              onMouseLeave={(e) => (e.target.style.opacity = 1)}
+            >
+              Save Key
+            </button>
+          </div>
+
+          {/* Status messages */}
+          {googleTestResult && (
+            <div
+              style={{
+                fontSize: 13,
+                fontWeight: 500,
+                color: googleTestResult.ok ? "#2E7D32" : COLORS.error,
+                marginTop: 4,
+              }}
+            >
+              {googleTestResult.msg}
+            </div>
+          )}
+          {googleSaveResult && (
+            <div
+              style={{
+                fontSize: 13,
+                fontWeight: 500,
+                color: googleSaveResult.ok ? "#2E7D32" : COLORS.error,
+                marginTop: 4,
+              }}
+            >
+              {googleSaveResult.msg}
             </div>
           )}
         </Card>

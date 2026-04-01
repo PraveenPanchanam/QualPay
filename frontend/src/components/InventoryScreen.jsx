@@ -21,6 +21,7 @@ const TABS = [
   { id: 'items', label: 'Item Catalog' },
   { id: 'vendors', label: 'Vendors' },
   { id: 'scan', label: 'Scan Receipt' },
+  { id: 'gdrive', label: 'Google Drive' },
 ];
 
 /* ─── Error Banner ─── */
@@ -847,6 +848,447 @@ function ScanReceiptTab() {
 }
 
 /* ═══════════════════════════════════════════════════════════
+   GOOGLE DRIVE TAB
+   ═══════════════════════════════════════════════════════════ */
+function GoogleDriveTab() {
+  const [error, setError] = useState(null);
+  const [folderUrl, setFolderUrl] = useState('');
+  const [folderId, setFolderId] = useState('');
+  const [files, setFiles] = useState([]);
+  const [loadingFiles, setLoadingFiles] = useState(false);
+  const [selectedFiles, setSelectedFiles] = useState({}); // { fileId: true/false }
+  const [scanning, setScanning] = useState(false);
+  const [scanProgress, setScanProgress] = useState({ current: 0, total: 0, currentFile: '' });
+  const [scanResults, setScanResults] = useState([]); // [{ fileName, success, data, error, saved }]
+  const [saving, setSaving] = useState({});
+
+  // Extract folder ID from Google Drive URL
+  const extractFolderId = (url) => {
+    if (!url) return '';
+    // https://drive.google.com/drive/folders/FOLDER_ID
+    const folderMatch = url.match(/drive\.google\.com\/drive\/(?:u\/\d+\/)?folders\/([a-zA-Z0-9_-]+)/);
+    if (folderMatch) return folderMatch[1];
+    // https://drive.google.com/drive/u/0/folders/FOLDER_ID?...
+    const folderMatch2 = url.match(/folders\/([a-zA-Z0-9_-]+)/);
+    if (folderMatch2) return folderMatch2[1];
+    // If the user pasted just an ID
+    if (/^[a-zA-Z0-9_-]+$/.test(url.trim())) return url.trim();
+    return '';
+  };
+
+  const handleFolderUrlChange = (val) => {
+    setFolderUrl(val);
+    setFolderId(extractFolderId(val));
+  };
+
+  const handleLoadFolder = async () => {
+    const id = folderId || extractFolderId(folderUrl);
+    if (!id) {
+      setError('Please enter a valid Google Drive folder URL or ID.');
+      return;
+    }
+    setError(null);
+    setLoadingFiles(true);
+    setFiles([]);
+    setSelectedFiles({});
+    setScanResults([]);
+    try {
+      const res = await api.get(`/gdrive/folder/${id}`);
+      setFiles(res.files || []);
+      // Auto-select all files
+      const sel = {};
+      (res.files || []).forEach((f) => { sel[f.id] = true; });
+      setSelectedFiles(sel);
+      if ((res.files || []).length === 0) {
+        setError('No image or PDF files found in this folder.');
+      }
+    } catch (e) {
+      setError(e.message || 'Failed to load folder.');
+    } finally {
+      setLoadingFiles(false);
+    }
+  };
+
+  const toggleFileSelection = (fileId) => {
+    setSelectedFiles((prev) => ({ ...prev, [fileId]: !prev[fileId] }));
+  };
+
+  const toggleSelectAll = () => {
+    const allSelected = files.every((f) => selectedFiles[f.id]);
+    const newSel = {};
+    files.forEach((f) => { newSel[f.id] = !allSelected; });
+    setSelectedFiles(newSel);
+  };
+
+  const selectedCount = files.filter((f) => selectedFiles[f.id]).length;
+
+  const handleScanSelected = async () => {
+    const toScan = files.filter((f) => selectedFiles[f.id]);
+    if (toScan.length === 0) {
+      setError('Please select at least one file to scan.');
+      return;
+    }
+    setError(null);
+    setScanning(true);
+    setScanResults([]);
+
+    const results = [];
+    for (let i = 0; i < toScan.length; i++) {
+      const file = toScan[i];
+      setScanProgress({ current: i + 1, total: toScan.length, currentFile: file.name });
+      try {
+        const data = await api.post('/gdrive/scan-file', { fileId: file.id, fileName: file.name });
+        results.push({ fileName: file.name, success: true, data, saved: false });
+      } catch (e) {
+        results.push({ fileName: file.name, success: false, error: e.message, saved: false });
+      }
+      // Update results live
+      setScanResults([...results]);
+    }
+
+    setScanning(false);
+    setScanProgress({ current: 0, total: 0, currentFile: '' });
+  };
+
+  const handleSavePurchase = async (idx) => {
+    const result = scanResults[idx];
+    if (!result || !result.success || !result.data) return;
+    setSaving((prev) => ({ ...prev, [idx]: true }));
+    setError(null);
+    try {
+      const d = result.data;
+      await api.post('/purchases', {
+        vendorId: d.vendor?.id,
+        vendorName: d.vendor?.name,
+        date: d.date || nowISO(),
+        items: d.items || [],
+        subtotal: d.subtotal,
+        tax: d.tax,
+        total: d.total,
+        paymentMethod: d.paymentMethod,
+        receiptImageUrl: d.receiptImageUrl || null,
+        receiptSource: 'gdrive',
+      });
+      setScanResults((prev) => {
+        const updated = [...prev];
+        updated[idx] = { ...updated[idx], saved: true };
+        return updated;
+      });
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setSaving((prev) => ({ ...prev, [idx]: false }));
+    }
+  };
+
+  const handleSaveAll = async () => {
+    const successResults = scanResults
+      .map((r, i) => ({ ...r, idx: i }))
+      .filter((r) => r.success && !r.saved);
+    for (const r of successResults) {
+      await handleSavePurchase(r.idx);
+    }
+  };
+
+  const successCount = scanResults.filter((r) => r.success).length;
+  const failCount = scanResults.filter((r) => !r.success).length;
+  const unsavedCount = scanResults.filter((r) => r.success && !r.saved).length;
+
+  return (
+    <div>
+      <ErrorBanner message={error} onDismiss={() => setError(null)} />
+
+      {/* Folder input */}
+      <Card style={{ marginBottom: 24, border: `2px dashed ${COLORS.primary}40` }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 12 }}>
+          <span style={{ fontSize: 32 }}>{'📂'}</span>
+          <div>
+            <div style={{ fontSize: 16, fontWeight: 700, color: COLORS.primary }}>Google Drive Folder</div>
+            <div style={{ fontSize: 13, color: COLORS.textSecondary }}>
+              Paste a Google Drive folder link to scan receipts in bulk
+            </div>
+          </div>
+        </div>
+
+        <div style={{ display: 'flex', gap: 8, alignItems: 'flex-end' }}>
+          <div style={{ flex: 1 }}>
+            <label style={{ fontSize: 12, fontWeight: 600, color: COLORS.textSecondary, display: 'block', marginBottom: 4 }}>
+              Folder URL or ID
+            </label>
+            <input
+              type="text"
+              placeholder="https://drive.google.com/drive/folders/... or folder ID"
+              value={folderUrl}
+              onChange={(e) => handleFolderUrlChange(e.target.value)}
+              onKeyDown={(e) => { if (e.key === 'Enter') handleLoadFolder(); }}
+              style={{
+                width: '100%',
+                padding: '10px 12px',
+                border: `1.5px solid ${COLORS.border}`,
+                borderRadius: 8,
+                fontSize: 14,
+                boxSizing: 'border-box',
+                fontFamily: 'inherit',
+              }}
+            />
+            {folderId && (
+              <div style={{ fontSize: 11, color: COLORS.textSecondary, marginTop: 2 }}>
+                Folder ID: {folderId}
+              </div>
+            )}
+          </div>
+          <Button
+            onClick={handleLoadFolder}
+            disabled={loadingFiles}
+            style={{ whiteSpace: 'nowrap', marginBottom: folderId ? 18 : 0 }}
+          >
+            {loadingFiles ? 'Loading...' : 'Load Files'}
+          </Button>
+        </div>
+      </Card>
+
+      {/* File list */}
+      {files.length > 0 && !scanning && scanResults.length === 0 && (
+        <Card style={{ marginBottom: 24 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
+            <div style={{ fontSize: 16, fontWeight: 700, color: COLORS.textPrimary }}>
+              Files in Folder ({files.length})
+            </div>
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+              <Button variant="ghost" onClick={toggleSelectAll} style={{ fontSize: 12, padding: '6px 12px' }}>
+                {files.every((f) => selectedFiles[f.id]) ? 'Deselect All' : 'Select All'}
+              </Button>
+              <Button
+                onClick={handleScanSelected}
+                disabled={selectedCount === 0}
+                style={{ fontSize: 13 }}
+              >
+                Scan Selected ({selectedCount})
+              </Button>
+            </div>
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))', gap: 12 }}>
+            {files.map((file) => (
+              <div
+                key={file.id}
+                onClick={() => toggleFileSelection(file.id)}
+                style={{
+                  border: `2px solid ${selectedFiles[file.id] ? COLORS.primary : COLORS.border}`,
+                  borderRadius: 10,
+                  padding: 12,
+                  cursor: 'pointer',
+                  background: selectedFiles[file.id] ? COLORS.primary + '08' : '#fff',
+                  transition: 'all 0.15s',
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'flex-start', gap: 10 }}>
+                  <input
+                    type="checkbox"
+                    checked={!!selectedFiles[file.id]}
+                    onChange={() => toggleFileSelection(file.id)}
+                    onClick={(e) => e.stopPropagation()}
+                    style={{ marginTop: 2, accentColor: COLORS.primary }}
+                  />
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    {file.thumbnailLink && (
+                      <img
+                        src={file.thumbnailLink}
+                        alt={file.name}
+                        style={{
+                          width: '100%',
+                          height: 80,
+                          objectFit: 'cover',
+                          borderRadius: 6,
+                          marginBottom: 8,
+                          background: COLORS.border,
+                        }}
+                      />
+                    )}
+                    <div style={{
+                      fontSize: 13,
+                      fontWeight: 600,
+                      color: COLORS.textPrimary,
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                    }}>
+                      {file.name}
+                    </div>
+                    <div style={{ fontSize: 11, color: COLORS.textSecondary, marginTop: 2 }}>
+                      {file.mimeType.split('/').pop().toUpperCase()} {file.createdTime ? '- ' + fmtDate(file.createdTime) : ''}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </Card>
+      )}
+
+      {/* Scanning progress */}
+      {scanning && (
+        <Card style={{ textAlign: 'center', padding: 40, marginBottom: 24 }}>
+          <div style={{ fontSize: 32, marginBottom: 12 }}>{'🔍'}</div>
+          <div style={{ fontSize: 16, fontWeight: 600, color: COLORS.primary, marginBottom: 8 }}>
+            Scanning {scanProgress.current} of {scanProgress.total}...
+          </div>
+          <div style={{ fontSize: 14, color: COLORS.textSecondary, marginBottom: 16 }}>
+            {scanProgress.currentFile}
+          </div>
+          {/* Progress bar */}
+          <div style={{
+            width: '100%',
+            maxWidth: 400,
+            height: 8,
+            background: COLORS.border,
+            borderRadius: 4,
+            overflow: 'hidden',
+            margin: '0 auto',
+          }}>
+            <div style={{
+              width: `${(scanProgress.current / scanProgress.total) * 100}%`,
+              height: '100%',
+              background: COLORS.primary,
+              borderRadius: 4,
+              transition: 'width 0.3s',
+            }} />
+          </div>
+
+          {/* Live results */}
+          {scanResults.length > 0 && (
+            <div style={{ marginTop: 20, textAlign: 'left' }}>
+              {scanResults.map((r, i) => (
+                <div key={i} style={{
+                  padding: '6px 12px',
+                  fontSize: 13,
+                  color: r.success ? '#2E7D32' : COLORS.error,
+                  borderBottom: `1px solid ${COLORS.border}`,
+                }}>
+                  {r.success ? 'OK' : 'FAIL'} - {r.fileName}
+                  {r.success && r.data && ` (${fmt$(r.data.total)})`}
+                  {!r.success && r.error && ` - ${r.error}`}
+                </div>
+              ))}
+            </div>
+          )}
+        </Card>
+      )}
+
+      {/* Scan results */}
+      {!scanning && scanResults.length > 0 && (
+        <div>
+          {/* Summary bar */}
+          <Card style={{ marginBottom: 16, display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
+            <div style={{ display: 'flex', gap: 16, fontSize: 14, fontWeight: 600 }}>
+              <span>Total: {scanResults.length}</span>
+              <span style={{ color: '#2E7D32' }}>Success: {successCount}</span>
+              {failCount > 0 && <span style={{ color: COLORS.error }}>Failed: {failCount}</span>}
+            </div>
+            <div style={{ display: 'flex', gap: 8 }}>
+              {unsavedCount > 0 && (
+                <Button onClick={handleSaveAll} style={{ fontSize: 13 }}>
+                  Save All ({unsavedCount})
+                </Button>
+              )}
+              <Button
+                variant="ghost"
+                onClick={() => { setScanResults([]); setFiles([]); setSelectedFiles({}); setFolderUrl(''); setFolderId(''); }}
+                style={{ fontSize: 13 }}
+              >
+                Clear Results
+              </Button>
+            </div>
+          </Card>
+
+          {/* Individual results */}
+          {scanResults.map((result, idx) => (
+            <Card key={idx} style={{
+              marginBottom: 12,
+              border: `2px solid ${result.success ? COLORS.success + '40' : COLORS.error + '40'}`,
+            }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 12 }}>
+                <div>
+                  <div style={{ fontSize: 15, fontWeight: 700, color: COLORS.textPrimary, marginBottom: 4 }}>
+                    {result.fileName}
+                  </div>
+                  {result.success ? (
+                    <Badge text="Scanned" color={COLORS.success} />
+                  ) : (
+                    <Badge text="Failed" color={COLORS.error} />
+                  )}
+                  {result.saved && (
+                    <Badge text="Saved" color={COLORS.primary} />
+                  )}
+                </div>
+                {result.success && !result.saved && (
+                  <Button
+                    onClick={() => handleSavePurchase(idx)}
+                    disabled={saving[idx]}
+                    style={{ fontSize: 12, padding: '6px 14px' }}
+                  >
+                    {saving[idx] ? 'Saving...' : 'Save Purchase'}
+                  </Button>
+                )}
+                {result.saved && (
+                  <span style={{ color: '#2E7D32', fontWeight: 600, fontSize: 13 }}>Saved</span>
+                )}
+              </div>
+
+              {!result.success && result.error && (
+                <div style={{ fontSize: 13, color: COLORS.error }}>{result.error}</div>
+              )}
+
+              {result.success && result.data && (
+                <div>
+                  {/* Vendor & date */}
+                  <div style={{ display: 'flex', gap: 20, marginBottom: 12, flexWrap: 'wrap', fontSize: 13 }}>
+                    <div>
+                      <strong>Vendor:</strong> {result.data.vendor?.name || 'Unknown'}
+                      {result.data.vendor?.isNew && <Badge text="NEW" color={COLORS.accent} />}
+                    </div>
+                    <div><strong>Date:</strong> {fmtDate(result.data.date)}</div>
+                    {result.data.paymentMethod && <div><strong>Payment:</strong> {result.data.paymentMethod}</div>}
+                  </div>
+
+                  {/* Items */}
+                  {(result.data.items || []).length > 0 && (
+                    <Table
+                      columns={[
+                        { label: 'Item', key: 'name' },
+                        { label: 'Qty', key: 'quantity' },
+                        { label: 'Unit', key: 'unit', render: (r) => r.unit || '-' },
+                        { label: 'Price', key: 'unitPrice', render: (r) => fmt$(r.unitPrice) },
+                        { label: 'Total', key: 'totalPrice', render: (r) => fmt$(r.totalPrice || (r.quantity * r.unitPrice)) },
+                      ]}
+                      data={result.data.items}
+                    />
+                  )}
+
+                  {/* Totals */}
+                  <div style={{
+                    display: 'flex',
+                    gap: 20,
+                    padding: '10px 0 0',
+                    fontSize: 13,
+                    fontWeight: 600,
+                    flexWrap: 'wrap',
+                  }}>
+                    <div>Subtotal: {fmt$(result.data.subtotal)}</div>
+                    <div>Tax: {fmt$(result.data.tax)}</div>
+                    <div style={{ color: COLORS.primary }}>Total: {fmt$(result.data.total)}</div>
+                  </div>
+                </div>
+              )}
+            </Card>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ═══════════════════════════════════════════════════════════
    MAIN INVENTORY SCREEN
    ═══════════════════════════════════════════════════════════ */
 export default function InventoryScreen() {
@@ -858,6 +1300,7 @@ export default function InventoryScreen() {
       case 'items':     return <ItemCatalogTab />;
       case 'vendors':   return <VendorsTab />;
       case 'scan':      return <ScanReceiptTab />;
+      case 'gdrive':    return <GoogleDriveTab />;
       default:          return <PurchasesTab />;
     }
   };
