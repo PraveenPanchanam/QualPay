@@ -57,6 +57,18 @@ const ScannedFile = sequelize.define('ScannedFile', {
     type: DataTypes.STRING,
     allowNull: true,
   },
+  validationScore: {
+    type: DataTypes.INTEGER,
+    allowNull: true,
+  },
+  validationStatus: {
+    type: DataTypes.STRING,
+    allowNull: true, // complete, needs_review, failed
+  },
+  validationIssues: {
+    type: DataTypes.TEXT,
+    allowNull: true, // JSON string of issues array
+  },
   errorMessage: {
     type: DataTypes.TEXT,
     allowNull: true,

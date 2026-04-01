@@ -5,6 +5,7 @@ const path = require('path');
 const crypto = require('crypto');
 const multer = require('multer');
 const { scanReceiptImage } = require('../utils/scanReceipt');
+const { validateScanResult } = require('../utils/validateScan');
 const { ScannedFile } = require('../models');
 
 // Multer setup for file uploads
@@ -153,11 +154,22 @@ router.post('/scan', upload.single('image'), async (req, res) => {
       });
     }
 
-    // Use shared scan utility
-    const result = await scanReceiptImage(base64Data, mediaType, receiptImageUrl);
-
-    // Create ScannedFile record for tracking
+    // Use shared scan utility (pass fileName for enhanced retry)
     const fileName = req.file?.originalname || req.body.url || 'camera-capture';
+    const result = await scanReceiptImage(base64Data, mediaType, receiptImageUrl, { fileName });
+    const validation = result.validation || validateScanResult(result);
+
+    // Determine ScannedFile status based on validation
+    let fileStatus;
+    if (validation.status === 'failed') {
+      fileStatus = 'needs_review';
+    } else if (validation.status === 'needs_review') {
+      fileStatus = 'scanned';
+    } else {
+      fileStatus = 'scanned';
+    }
+
+    // Create ScannedFile record for tracking with validation data
     try {
       await ScannedFile.create({
         tenantId: 1,
@@ -165,12 +177,15 @@ router.post('/scan', upload.single('image'), async (req, res) => {
         sourceFileId: contentHash,
         fileName: typeof fileName === 'string' ? fileName.substring(0, 255) : 'receipt',
         fileType: mediaType,
-        status: 'scanned',
+        status: fileStatus,
         vendorName: result.vendor?.name || null,
         invoiceDate: result.date || null,
         invoiceTotal: result.total || null,
         itemCount: result.items?.length || 0,
         invoiceNumber: result.invoiceNumber || null,
+        validationScore: validation.score,
+        validationStatus: validation.status,
+        validationIssues: JSON.stringify(validation.issues || []),
         scannedAt: new Date(),
       });
     } catch (dbErr) {

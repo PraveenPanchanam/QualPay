@@ -54,6 +54,13 @@ router.get('/', async (req, res) => {
 
     const result = invoices.map((inv) => {
       const plain = inv.toJSON();
+
+      // Parse validation issues from JSON string
+      let validationIssues = [];
+      if (plain.validationIssues) {
+        try { validationIssues = JSON.parse(plain.validationIssues); } catch (_) {}
+      }
+
       return {
         id: plain.id,
         fileName: plain.fileName,
@@ -66,6 +73,9 @@ router.get('/', async (req, res) => {
         itemCount: plain.itemCount,
         invoiceNumber: plain.invoiceNumber,
         errorMessage: plain.errorMessage,
+        validationScore: plain.validationScore != null ? plain.validationScore : null,
+        validationStatus: plain.validationStatus || null,
+        validationIssues,
         scannedAt: plain.scannedAt,
         purchaseId: plain.purchaseId,
         purchase: plain.purchase ? {
@@ -93,6 +103,7 @@ router.get('/stats', async (req, res) => {
     const successCount = await ScannedFile.count({ where: { tenantId, status: 'scanned' } });
     const failedCount = await ScannedFile.count({ where: { tenantId, status: 'failed' } });
     const skippedCount = await ScannedFile.count({ where: { tenantId, status: 'skipped' } });
+    const needsReviewCount = await ScannedFile.count({ where: { tenantId, status: 'needs_review' } });
 
     // Total amount across all successful invoices
     const totalAmountResult = await ScannedFile.findAll({
@@ -133,6 +144,7 @@ router.get('/stats', async (req, res) => {
       successCount,
       failedCount,
       skippedCount,
+      needsReviewCount,
       totalAmount: Math.round(totalAmount * 100) / 100,
       uniqueVendors,
       dateRange: {
@@ -154,8 +166,8 @@ router.post('/:id/reprocess', async (req, res) => {
       return res.status(404).json({ error: 'Invoice record not found' });
     }
 
-    if (record.status !== 'failed') {
-      return res.status(400).json({ error: 'Only failed invoices can be reprocessed' });
+    if (record.status !== 'failed' && record.status !== 'needs_review') {
+      return res.status(400).json({ error: 'Only failed or needs_review invoices can be reprocessed' });
     }
 
     // Re-scan based on source
@@ -179,8 +191,20 @@ router.post('/:id/reprocess', async (req, res) => {
         const scanResult = await fetchAndScanFile(record.sourceFileId, record.fileName, apiKey);
         const purchase = await savePurchaseFromScan(scanResult, record.tenantId || 1);
 
+        const { validateScanResult } = require('../utils/validateScan');
+        const validation = scanResult.validation || validateScanResult(scanResult);
+
+        let fileStatus;
+        if (validation.status === 'failed') {
+          fileStatus = 'needs_review';
+        } else if (validation.status === 'needs_review') {
+          fileStatus = 'scanned';
+        } else {
+          fileStatus = 'scanned';
+        }
+
         await record.update({
-          status: 'scanned',
+          status: fileStatus,
           purchaseId: purchase.id,
           errorMessage: null,
           vendorName: scanResult.vendor?.name || null,
@@ -188,6 +212,9 @@ router.post('/:id/reprocess', async (req, res) => {
           invoiceTotal: scanResult.total || null,
           itemCount: scanResult.items?.length || 0,
           invoiceNumber: scanResult.invoiceNumber || null,
+          validationScore: validation.score,
+          validationStatus: validation.status,
+          validationIssues: JSON.stringify(validation.issues || []),
           scannedAt: new Date(),
         });
 

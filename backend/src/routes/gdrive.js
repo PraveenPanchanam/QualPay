@@ -5,6 +5,7 @@ const path = require('path');
 const { getGoogleApiKey } = require('../utils/getApiKey');
 const { scanReceiptImage } = require('../utils/scanReceipt');
 const { deduplicateItems } = require('../utils/deduplicateItems');
+const { validateScanResult } = require('../utils/validateScan');
 const { Purchase, PurchaseItem, ItemCatalog, TenantSetting, ScannedFile } = require('../models');
 const { Op } = require('sequelize');
 
@@ -36,12 +37,12 @@ function detectMediaType(buffer, filename) {
 }
 
 /**
- * Helper: list image/pdf files in a Google Drive folder
+ * Helper: list ALL items in a Google Drive folder (including subfolders)
  */
-async function listFolderFiles(folderId, apiKey) {
+async function listFolderItems(folderId, apiKey) {
   const query = encodeURIComponent(`'${folderId}' in parents`);
   const fields = encodeURIComponent('files(id,name,mimeType,thumbnailLink,createdTime)');
-  const url = `https://www.googleapis.com/drive/v3/files?q=${query}&fields=${fields}&key=${apiKey}`;
+  const url = `https://www.googleapis.com/drive/v3/files?q=${query}&fields=${fields}&key=${apiKey}&pageSize=1000`;
 
   const response = await fetch(url);
 
@@ -65,11 +66,31 @@ async function listFolderFiles(folderId, apiKey) {
   }
 
   const data = await response.json();
-  const files = (data.files || []).filter((f) =>
-    f.mimeType.startsWith('image/') || f.mimeType === 'application/pdf'
-  );
+  return data.files || [];
+}
 
-  return files;
+/**
+ * Helper: recursively list image/pdf files in a folder and all subfolders
+ */
+async function listFolderFiles(folderId, apiKey, maxDepth = 5) {
+  const allFiles = [];
+
+  async function traverse(currentFolderId, depth) {
+    if (depth > maxDepth) return;
+    const items = await listFolderItems(currentFolderId, apiKey);
+
+    for (const item of items) {
+      if (item.mimeType === 'application/vnd.google-apps.folder') {
+        // Recurse into subfolder
+        await traverse(item.id, depth + 1);
+      } else if (item.mimeType.startsWith('image/') || item.mimeType === 'application/pdf') {
+        allFiles.push(item);
+      }
+    }
+  }
+
+  await traverse(folderId, 0);
+  return allFiles;
 }
 
 /**
@@ -116,8 +137,8 @@ async function fetchAndScanFile(fileId, fileName, apiKey) {
   fs.writeFileSync(savePath, buffer);
   const receiptImageUrl = `/receipts/${savedFilename}`;
 
-  // Scan with Claude Vision
-  const result = await scanReceiptImage(base64Data, mediaType, receiptImageUrl);
+  // Scan with Claude Vision (pass fileName for enhanced retry)
+  const result = await scanReceiptImage(base64Data, mediaType, receiptImageUrl, { fileName });
   return result;
 }
 
@@ -243,7 +264,7 @@ async function runAutoSweep(tenantId = 1) {
         where: {
           tenantId,
           fileName: fileNames,
-          status: 'scanned',
+          status: { [Op.in]: ['scanned', 'needs_review'] },
         },
         attributes: ['fileName'],
       });
@@ -257,22 +278,38 @@ async function runAutoSweep(tenantId = 1) {
       for (const file of newFiles) {
         try {
           const scanResult = await fetchAndScanFile(file.id, file.name, apiKey);
+          const validation = scanResult.validation || validateScanResult(scanResult);
+
+          // Determine ScannedFile status based on validation
+          let fileStatus;
+          if (validation.status === 'failed') {
+            fileStatus = 'needs_review';
+          } else if (validation.status === 'needs_review') {
+            fileStatus = 'scanned'; // save the purchase but flag via validation fields
+          } else {
+            fileStatus = 'scanned';
+          }
+
+          // Save purchase regardless (unless validation completely failed, still save for manual review)
           const purchase = await savePurchaseFromScan(scanResult, tenantId);
 
-          // Record scanned file with enriched invoice detail
+          // Record scanned file with enriched invoice detail and validation
           await ScannedFile.create({
             tenantId,
             source: 'gdrive',
             sourceFileId: file.id,
             fileName: file.name,
             fileType: file.mimeType,
-            status: 'scanned',
+            status: fileStatus,
             purchaseId: purchase.id,
             vendorName: scanResult.vendor?.name || null,
             invoiceDate: scanResult.date || null,
             invoiceTotal: scanResult.total || null,
             itemCount: scanResult.items?.length || 0,
             invoiceNumber: scanResult.invoiceNumber || null,
+            validationScore: validation.score,
+            validationStatus: validation.status,
+            validationIssues: JSON.stringify(validation.issues || []),
             scannedAt: new Date(),
           });
 
@@ -392,8 +429,19 @@ router.post('/scan-file', async (req, res) => {
     }
 
     const result = await fetchAndScanFile(fileId, fileName || 'receipt', apiKey);
+    const validation = result.validation || validateScanResult(result);
 
-    // Record successful scan with enriched detail
+    // Determine ScannedFile status based on validation
+    let fileStatus;
+    if (validation.status === 'failed') {
+      fileStatus = 'needs_review';
+    } else if (validation.status === 'needs_review') {
+      fileStatus = 'scanned';
+    } else {
+      fileStatus = 'scanned';
+    }
+
+    // Record scan with validation data
     try {
       await ScannedFile.create({
         tenantId: 1,
@@ -401,12 +449,15 @@ router.post('/scan-file', async (req, res) => {
         sourceFileId: fileId,
         fileName: fileName || 'receipt',
         fileType: null,
-        status: 'scanned',
+        status: fileStatus,
         vendorName: result.vendor?.name || null,
         invoiceDate: result.date || null,
         invoiceTotal: result.total || null,
         itemCount: result.items?.length || 0,
         invoiceNumber: result.invoiceNumber || null,
+        validationScore: validation.score,
+        validationStatus: validation.status,
+        validationIssues: JSON.stringify(validation.issues || []),
         scannedAt: new Date(),
       });
     } catch (dbErr) {
@@ -546,6 +597,11 @@ router.get('/sweep-status', async (req, res) => {
       where: { tenantId, source: 'gdrive', status: 'failed' },
     });
 
+    // Get needs_review count
+    const totalNeedsReview = await ScannedFile.count({
+      where: { tenantId, source: 'gdrive', status: 'needs_review' },
+    });
+
     // Get count of configured folders
     const foldersSetting = await TenantSetting.findOne({
       where: { tenantId, key: 'gdrive_folders' },
@@ -598,6 +654,7 @@ router.get('/sweep-status', async (req, res) => {
       lastSweep,
       totalScannedFiles: totalScanned,
       totalFailedFiles: totalFailed,
+      totalNeedsReview: totalNeedsReview,
       configuredFolders: folderCount,
       pendingNewFiles: pendingNew,
     });
