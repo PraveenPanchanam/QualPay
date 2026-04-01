@@ -14,9 +14,11 @@ import WhatIfScreen from './components/WhatIfScreen';
 import LeaveScreen from './components/LeaveScreen';
 import ReportsScreen from './components/ReportsScreen';
 import SettingsScreen from './components/SettingsScreen';
+import InventoryScreen from './components/InventoryScreen';
 import EmpDashboard from './components/EmpDashboard';
 import EmpShiftsScreen from './components/EmpShiftsScreen';
 import EmpClockScreen from './components/EmpClockScreen';
+import CostAnalyticsScreen from './components/CostAnalyticsScreen';
 
 /* ─── Module Config (Admin / Manager) ─── */
 const MODULES = {
@@ -396,21 +398,11 @@ export default function App() {
       case 'settings':
         return <SettingsScreen />;
 
-      // Inventory screens (placeholders)
+      // Inventory screens
       case 'inventory':
-        return (
-          <div style={{ padding: 24 }}>
-            <h2>Inventory</h2>
-            <p>Coming soon...</p>
-          </div>
-        );
+        return <InventoryScreen />;
       case 'cost_analytics':
-        return (
-          <div style={{ padding: 24 }}>
-            <h2>Cost Analytics</h2>
-            <p>Coming soon...</p>
-          </div>
-        );
+        return <CostAnalyticsScreen />;
 
       // Employee screens
       case 'mydashboard':

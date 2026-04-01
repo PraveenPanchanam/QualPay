@@ -1,0 +1,875 @@
+import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { COLORS } from './shared/Colors';
+import Card from './shared/Card';
+import Badge from './shared/Badge';
+import PageHeader from './shared/PageHeader';
+import Table from './shared/Table';
+import StatCard from './shared/StatCard';
+import Button from './shared/Button';
+import { FormField } from './shared/index';
+import { api } from '../api/client';
+
+/* ═══════════════════════════════════════════════════════════
+   Helpers
+   ═══════════════════════════════════════════════════════════ */
+const fmt$ = (n) => '$' + Number(n || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const fmtDate = (d) => d ? new Date(d).toLocaleDateString() : '-';
+const nowISO = () => new Date().toISOString().slice(0, 10);
+
+const TABS = [
+  { id: 'purchases', label: 'Purchases' },
+  { id: 'items', label: 'Item Catalog' },
+  { id: 'vendors', label: 'Vendors' },
+  { id: 'scan', label: 'Scan Receipt' },
+];
+
+/* ─── Error Banner ─── */
+const ErrorBanner = ({ message, onDismiss }) => {
+  if (!message) return null;
+  return (
+    <div style={{
+      background: COLORS.error + '15',
+      border: `1px solid ${COLORS.error}40`,
+      color: COLORS.error,
+      padding: '10px 16px',
+      borderRadius: 8,
+      marginBottom: 16,
+      display: 'flex',
+      justifyContent: 'space-between',
+      alignItems: 'center',
+      fontSize: 14,
+    }}>
+      <span>{message}</span>
+      {onDismiss && (
+        <span onClick={onDismiss} style={{ cursor: 'pointer', fontWeight: 700, marginLeft: 12 }}>X</span>
+      )}
+    </div>
+  );
+};
+
+/* ─── Tab Bar ─── */
+const TabBar = ({ activeTab, onTabChange }) => (
+  <div style={{
+    display: 'flex',
+    gap: 0,
+    borderBottom: `2px solid ${COLORS.border}`,
+    marginBottom: 24,
+  }}>
+    {TABS.map((t) => (
+      <div
+        key={t.id}
+        onClick={() => onTabChange(t.id)}
+        style={{
+          padding: '12px 24px',
+          cursor: 'pointer',
+          fontWeight: 600,
+          fontSize: 14,
+          color: activeTab === t.id ? COLORS.primary : COLORS.textSecondary,
+          borderBottom: activeTab === t.id ? `3px solid ${COLORS.primary}` : '3px solid transparent',
+          marginBottom: -2,
+          transition: 'all 0.2s',
+        }}
+      >
+        {t.label}
+      </div>
+    ))}
+  </div>
+);
+
+/* ═══════════════════════════════════════════════════════════
+   PURCHASES TAB
+   ═══════════════════════════════════════════════════════════ */
+function PurchasesTab() {
+  const [purchases, setPurchases] = useState([]);
+  const [vendors, setVendors] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
+  const [expandedId, setExpandedId] = useState(null);
+  const [filterVendor, setFilterVendor] = useState('');
+  const [filterDateFrom, setFilterDateFrom] = useState('');
+  const [filterDateTo, setFilterDateTo] = useState('');
+
+  const fetchData = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const [p, v] = await Promise.all([api.get('/purchases'), api.get('/vendors')]);
+      setPurchases(Array.isArray(p) ? p : p.purchases || []);
+      setVendors(Array.isArray(v) ? v : v.vendors || []);
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => { fetchData(); }, [fetchData]);
+
+  if (loading) return <div style={{ padding: 24 }}>Loading...</div>;
+
+  // Filtering
+  let filtered = [...purchases];
+  if (filterVendor) {
+    filtered = filtered.filter((p) => String(p.vendorId) === filterVendor);
+  }
+  if (filterDateFrom) {
+    filtered = filtered.filter((p) => p.date >= filterDateFrom);
+  }
+  if (filterDateTo) {
+    filtered = filtered.filter((p) => p.date <= filterDateTo);
+  }
+
+  // Stats
+  const totalCount = filtered.length;
+  const now = new Date();
+  const thisMonthPurchases = filtered.filter((p) => {
+    const d = new Date(p.date);
+    return d.getMonth() === now.getMonth() && d.getFullYear() === now.getFullYear();
+  });
+  const thisMonthSpend = thisMonthPurchases.reduce((s, p) => s + Number(p.total || 0), 0);
+  const totalSpend = filtered.reduce((s, p) => s + Number(p.total || 0), 0);
+  const avgPurchase = totalCount > 0 ? totalSpend / totalCount : 0;
+
+  // Top vendor
+  const vendorTotals = {};
+  filtered.forEach((p) => {
+    const vName = p.vendorName || vendors.find((v) => v.id === p.vendorId)?.name || 'Unknown';
+    vendorTotals[vName] = (vendorTotals[vName] || 0) + Number(p.total || 0);
+  });
+  const topVendor = Object.entries(vendorTotals).sort((a, b) => b[1] - a[1])[0];
+
+  const vendorMap = {};
+  vendors.forEach((v) => { vendorMap[v.id] = v.name; });
+
+  const columns = [
+    { label: 'Date', key: 'date', render: (r) => fmtDate(r.date) },
+    { label: 'Vendor', key: 'vendorName', render: (r) => r.vendorName || vendorMap[r.vendorId] || '-' },
+    { label: 'Items', key: 'items', render: (r) => (r.items || r.lineItems || []).length },
+    { label: 'Total', key: 'total', render: (r) => fmt$(r.total) },
+    { label: 'Payment', key: 'paymentMethod', render: (r) => r.paymentMethod || '-' },
+  ];
+
+  const expandedPurchase = expandedId ? filtered.find((p) => p.id === expandedId) : null;
+
+  return (
+    <div>
+      <ErrorBanner message={error} onDismiss={() => setError(null)} />
+
+      {/* Stats row */}
+      <div style={{ display: 'flex', gap: 16, marginBottom: 24, flexWrap: 'wrap' }}>
+        <StatCard title="Total Purchases" value={totalCount} icon="finance" color={COLORS.primary} />
+        <StatCard title="This Month Spend" value={fmt$(thisMonthSpend)} icon="money" color={COLORS.success} />
+        <StatCard title="Avg Purchase" value={fmt$(avgPurchase)} icon="chart" color={COLORS.accent} />
+        <StatCard title="Top Vendor" value={topVendor ? topVendor[0] : '-'} subtitle={topVendor ? fmt$(topVendor[1]) : ''} icon="people" color={COLORS.partTime} />
+      </div>
+
+      {/* Filters */}
+      <Card style={{ marginBottom: 20 }}>
+        <div style={{ display: 'flex', gap: 16, alignItems: 'flex-end', flexWrap: 'wrap' }}>
+          <div style={{ flex: 1, minWidth: 180 }}>
+            <FormField
+              label="Vendor"
+              value={filterVendor}
+              onChange={setFilterVendor}
+              options={[
+                { value: '', label: 'All Vendors' },
+                ...vendors.map((v) => ({ value: String(v.id), label: v.name })),
+              ]}
+            />
+          </div>
+          <div style={{ flex: 1, minWidth: 150 }}>
+            <FormField label="From Date" value={filterDateFrom} onChange={setFilterDateFrom} type="date" />
+          </div>
+          <div style={{ flex: 1, minWidth: 150 }}>
+            <FormField label="To Date" value={filterDateTo} onChange={setFilterDateTo} type="date" />
+          </div>
+          <div style={{ paddingBottom: 14 }}>
+            <Button variant="ghost" onClick={() => { setFilterVendor(''); setFilterDateFrom(''); setFilterDateTo(''); }}>
+              Clear
+            </Button>
+          </div>
+        </div>
+      </Card>
+
+      {/* Table */}
+      <Card>
+        {filtered.length === 0 ? (
+          <div style={{ textAlign: 'center', padding: 40, color: COLORS.textSecondary }}>No purchases found.</div>
+        ) : (
+          <Table
+            columns={columns}
+            data={filtered}
+            onRowClick={(row) => setExpandedId(expandedId === row.id ? null : row.id)}
+          />
+        )}
+      </Card>
+
+      {/* Expanded detail */}
+      {expandedPurchase && (
+        <Card style={{ marginTop: 16, border: `2px solid ${COLORS.primary}30` }}>
+          <div style={{ fontSize: 16, fontWeight: 700, marginBottom: 12, color: COLORS.primary }}>
+            Purchase Detail - {fmtDate(expandedPurchase.date)}
+          </div>
+          <div style={{ display: 'flex', gap: 24, marginBottom: 16, flexWrap: 'wrap', fontSize: 14 }}>
+            <div><strong>Vendor:</strong> {expandedPurchase.vendorName || vendorMap[expandedPurchase.vendorId] || '-'}</div>
+            <div><strong>Payment:</strong> {expandedPurchase.paymentMethod || '-'}</div>
+            <div><strong>Subtotal:</strong> {fmt$(expandedPurchase.subtotal)}</div>
+            <div><strong>Tax:</strong> {fmt$(expandedPurchase.tax)}</div>
+            <div><strong>Total:</strong> {fmt$(expandedPurchase.total)}</div>
+          </div>
+          {(expandedPurchase.items || expandedPurchase.lineItems || []).length > 0 && (
+            <Table
+              columns={[
+                { label: 'Item', key: 'name', render: (r) => r.name || r.itemName || '-' },
+                { label: 'Qty', key: 'quantity' },
+                { label: 'Unit', key: 'unit', render: (r) => r.unit || '-' },
+                { label: 'Unit Price', key: 'unitPrice', render: (r) => fmt$(r.unitPrice) },
+                { label: 'Total', key: 'total', render: (r) => fmt$(r.total || (r.quantity * r.unitPrice)) },
+              ]}
+              data={expandedPurchase.items || expandedPurchase.lineItems || []}
+            />
+          )}
+        </Card>
+      )}
+    </div>
+  );
+}
+
+/* ═══════════════════════════════════════════════════════════
+   ITEM CATALOG TAB
+   ═══════════════════════════════════════════════════════════ */
+function ItemCatalogTab() {
+  const [items, setItems] = useState([]);
+  const [categories, setCategories] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
+  const [search, setSearch] = useState('');
+  const [filterCategory, setFilterCategory] = useState('');
+  const [editingItem, setEditingItem] = useState(null);
+  const [showAddForm, setShowAddForm] = useState(false);
+  const [addForm, setAddForm] = useState({ name: '', category: '', unit: '' });
+
+  const fetchData = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const [it, cats] = await Promise.all([
+        api.get('/items'),
+        api.get('/items/categories').catch(() => []),
+      ]);
+      setItems(Array.isArray(it) ? it : it.items || []);
+      setCategories(Array.isArray(cats) ? cats : cats.categories || []);
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => { fetchData(); }, [fetchData]);
+
+  const handleSaveEdit = async () => {
+    if (!editingItem) return;
+    setError(null);
+    try {
+      await api.put(`/items/${editingItem.id}`, {
+        name: editingItem.name,
+        category: editingItem.category,
+        unit: editingItem.unit,
+        isNew: false,
+      });
+      setEditingItem(null);
+      fetchData();
+    } catch (e) {
+      setError(e.message);
+    }
+  };
+
+  const handleAddItem = async () => {
+    if (!addForm.name.trim()) return;
+    setError(null);
+    try {
+      await api.post('/items', addForm);
+      setShowAddForm(false);
+      setAddForm({ name: '', category: '', unit: '' });
+      fetchData();
+    } catch (e) {
+      setError(e.message);
+    }
+  };
+
+  if (loading) return <div style={{ padding: 24 }}>Loading...</div>;
+
+  // Filter items
+  let filtered = [...items];
+  if (search) {
+    const q = search.toLowerCase();
+    filtered = filtered.filter((i) =>
+      (i.name || '').toLowerCase().includes(q) ||
+      (i.category || '').toLowerCase().includes(q)
+    );
+  }
+  if (filterCategory) {
+    filtered = filtered.filter((i) => i.category === filterCategory);
+  }
+
+  return (
+    <div>
+      <ErrorBanner message={error} onDismiss={() => setError(null)} />
+
+      {/* Search / filter row */}
+      <div style={{ display: 'flex', gap: 16, marginBottom: 20, alignItems: 'flex-end', flexWrap: 'wrap' }}>
+        <div style={{ flex: 2, minWidth: 200 }}>
+          <FormField
+            label="Search Items"
+            value={search}
+            onChange={setSearch}
+          />
+        </div>
+        <div style={{ flex: 1, minWidth: 150 }}>
+          <FormField
+            label="Category"
+            value={filterCategory}
+            onChange={setFilterCategory}
+            options={[
+              { value: '', label: 'All Categories' },
+              ...categories.map((c) => ({ value: typeof c === 'string' ? c : c.name, label: typeof c === 'string' ? c : c.name })),
+            ]}
+          />
+        </div>
+        <div style={{ paddingBottom: 14 }}>
+          <Button onClick={() => setShowAddForm(true)}>+ Add Item</Button>
+        </div>
+      </div>
+
+      {/* Add Item form */}
+      {showAddForm && (
+        <Card style={{ marginBottom: 20, border: `2px solid ${COLORS.primary}30` }}>
+          <div style={{ fontSize: 16, fontWeight: 700, marginBottom: 12, color: COLORS.primary }}>Add New Item</div>
+          <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap', alignItems: 'flex-end' }}>
+            <div style={{ flex: 1, minWidth: 180 }}>
+              <FormField label="Name *" value={addForm.name} onChange={(v) => setAddForm({ ...addForm, name: v })} />
+            </div>
+            <div style={{ flex: 1, minWidth: 150 }}>
+              <FormField
+                label="Category"
+                value={addForm.category}
+                onChange={(v) => setAddForm({ ...addForm, category: v })}
+                options={[
+                  { value: '', label: '-- Select --' },
+                  ...categories.map((c) => ({ value: typeof c === 'string' ? c : c.name, label: typeof c === 'string' ? c : c.name })),
+                ]}
+              />
+            </div>
+            <div style={{ flex: 1, minWidth: 120 }}>
+              <FormField label="Unit" value={addForm.unit} onChange={(v) => setAddForm({ ...addForm, unit: v })} />
+            </div>
+            <div style={{ display: 'flex', gap: 8, paddingBottom: 14 }}>
+              <Button onClick={handleAddItem}>Save</Button>
+              <Button variant="ghost" onClick={() => { setShowAddForm(false); setAddForm({ name: '', category: '', unit: '' }); }}>Cancel</Button>
+            </div>
+          </div>
+        </Card>
+      )}
+
+      {/* Items grid */}
+      {filtered.length === 0 ? (
+        <Card><div style={{ textAlign: 'center', padding: 40, color: COLORS.textSecondary }}>No items found.</div></Card>
+      ) : (
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))', gap: 16 }}>
+          {filtered.map((item) => (
+            <Card key={item.id} onClick={editingItem?.id === item.id ? undefined : () => setEditingItem({ ...item })}>
+              {editingItem?.id === item.id ? (
+                /* Inline edit form */
+                <div>
+                  <div style={{ fontSize: 14, fontWeight: 700, color: COLORS.primary, marginBottom: 10 }}>Edit Item</div>
+                  <FormField label="Name" value={editingItem.name} onChange={(v) => setEditingItem({ ...editingItem, name: v })} />
+                  <FormField
+                    label="Category"
+                    value={editingItem.category || ''}
+                    onChange={(v) => setEditingItem({ ...editingItem, category: v })}
+                    options={[
+                      { value: '', label: '-- Select --' },
+                      ...categories.map((c) => ({ value: typeof c === 'string' ? c : c.name, label: typeof c === 'string' ? c : c.name })),
+                    ]}
+                  />
+                  <FormField label="Unit" value={editingItem.unit || ''} onChange={(v) => setEditingItem({ ...editingItem, unit: v })} />
+                  <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+                    <Button onClick={handleSaveEdit} style={{ fontSize: 12, padding: '6px 14px' }}>Save</Button>
+                    <Button variant="ghost" onClick={() => setEditingItem(null)} style={{ fontSize: 12, padding: '6px 14px' }}>Cancel</Button>
+                  </div>
+                </div>
+              ) : (
+                /* Display mode */
+                <div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                    <div style={{ fontSize: 16, fontWeight: 600, color: COLORS.textPrimary }}>{item.name}</div>
+                    {item.isNew && <Badge text="NEW" color={COLORS.accent} />}
+                  </div>
+                  <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                    {item.category && <Badge text={item.category} color={COLORS.primary} />}
+                    {item.unit && (
+                      <span style={{ fontSize: 13, color: COLORS.textSecondary }}>Unit: {item.unit}</span>
+                    )}
+                  </div>
+                </div>
+              )}
+            </Card>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ═══════════════════════════════════════════════════════════
+   VENDORS TAB
+   ═══════════════════════════════════════════════════════════ */
+function VendorsTab() {
+  const [vendors, setVendors] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
+  const [showAddForm, setShowAddForm] = useState(false);
+  const [editingVendor, setEditingVendor] = useState(null);
+  const emptyVendor = { name: '', type: 'regular', contact: '', phone: '', email: '', address: '', notes: '' };
+  const [addForm, setAddForm] = useState({ ...emptyVendor });
+
+  const fetchVendors = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const v = await api.get('/vendors');
+      setVendors(Array.isArray(v) ? v : v.vendors || []);
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => { fetchVendors(); }, [fetchVendors]);
+
+  const handleAddVendor = async () => {
+    if (!addForm.name.trim()) return;
+    setError(null);
+    try {
+      await api.post('/vendors', addForm);
+      setShowAddForm(false);
+      setAddForm({ ...emptyVendor });
+      fetchVendors();
+    } catch (e) {
+      setError(e.message);
+    }
+  };
+
+  const handleSaveEdit = async () => {
+    if (!editingVendor) return;
+    setError(null);
+    try {
+      await api.put(`/vendors/${editingVendor.id}`, editingVendor);
+      setEditingVendor(null);
+      fetchVendors();
+    } catch (e) {
+      setError(e.message);
+    }
+  };
+
+  const handleDeleteVendor = async (id) => {
+    if (!window.confirm('Delete this vendor?')) return;
+    setError(null);
+    try {
+      await api.del(`/vendors/${id}`);
+      fetchVendors();
+    } catch (e) {
+      setError(e.message);
+    }
+  };
+
+  if (loading) return <div style={{ padding: 24 }}>Loading...</div>;
+
+  const VendorForm = ({ form, setForm, onSave, onCancel, title }) => (
+    <Card style={{ marginBottom: 20, border: `2px solid ${COLORS.primary}30` }}>
+      <div style={{ fontSize: 16, fontWeight: 700, marginBottom: 12, color: COLORS.primary }}>{title}</div>
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0 16px' }}>
+        <FormField label="Name *" value={form.name} onChange={(v) => setForm({ ...form, name: v })} />
+        <FormField
+          label="Type"
+          value={form.type || 'regular'}
+          onChange={(v) => setForm({ ...form, type: v })}
+          options={[
+            { value: 'regular', label: 'Regular' },
+            { value: 'one-off', label: 'One-Off' },
+          ]}
+        />
+        <FormField label="Contact Name" value={form.contact || ''} onChange={(v) => setForm({ ...form, contact: v })} />
+        <FormField label="Phone" value={form.phone || ''} onChange={(v) => setForm({ ...form, phone: v })} />
+        <FormField label="Email" value={form.email || ''} onChange={(v) => setForm({ ...form, email: v })} />
+        <FormField label="Address" value={form.address || ''} onChange={(v) => setForm({ ...form, address: v })} />
+      </div>
+      <FormField label="Notes" value={form.notes || ''} onChange={(v) => setForm({ ...form, notes: v })} />
+      <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+        <Button onClick={onSave}>Save</Button>
+        <Button variant="ghost" onClick={onCancel}>Cancel</Button>
+      </div>
+    </Card>
+  );
+
+  return (
+    <div>
+      <ErrorBanner message={error} onDismiss={() => setError(null)} />
+
+      <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 16 }}>
+        <Button onClick={() => setShowAddForm(true)}>+ Add Vendor</Button>
+      </div>
+
+      {showAddForm && (
+        <VendorForm
+          form={addForm}
+          setForm={setAddForm}
+          onSave={handleAddVendor}
+          onCancel={() => { setShowAddForm(false); setAddForm({ ...emptyVendor }); }}
+          title="Add New Vendor"
+        />
+      )}
+
+      {editingVendor && (
+        <VendorForm
+          form={editingVendor}
+          setForm={setEditingVendor}
+          onSave={handleSaveEdit}
+          onCancel={() => setEditingVendor(null)}
+          title={`Edit Vendor - ${editingVendor.name}`}
+        />
+      )}
+
+      {vendors.length === 0 ? (
+        <Card><div style={{ textAlign: 'center', padding: 40, color: COLORS.textSecondary }}>No vendors found.</div></Card>
+      ) : (
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(320px, 1fr))', gap: 16 }}>
+          {vendors.map((vendor) => (
+            <Card key={vendor.id}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 10 }}>
+                <div>
+                  <div style={{ fontSize: 16, fontWeight: 700, color: COLORS.textPrimary, marginBottom: 4 }}>
+                    {vendor.name}
+                  </div>
+                  <Badge
+                    text={vendor.type === 'one-off' ? 'One-Off' : 'Regular'}
+                    color={vendor.type === 'one-off' ? COLORS.accent : COLORS.success}
+                  />
+                </div>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <Button
+                    variant="ghost"
+                    onClick={() => setEditingVendor({ ...vendor })}
+                    style={{ fontSize: 12, padding: '4px 10px' }}
+                  >
+                    Edit
+                  </Button>
+                  <Button
+                    variant="danger"
+                    onClick={() => handleDeleteVendor(vendor.id)}
+                    style={{ fontSize: 12, padding: '4px 10px' }}
+                  >
+                    Delete
+                  </Button>
+                </div>
+              </div>
+              <div style={{ fontSize: 13, color: COLORS.textSecondary, lineHeight: 1.6 }}>
+                {vendor.contact && <div>Contact: {vendor.contact}</div>}
+                {vendor.phone && <div>Phone: {vendor.phone}</div>}
+                {vendor.email && <div>Email: {vendor.email}</div>}
+                {vendor.address && <div>Address: {vendor.address}</div>}
+                {vendor.notes && <div style={{ marginTop: 6, fontStyle: 'italic' }}>Notes: {vendor.notes}</div>}
+              </div>
+            </Card>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ═══════════════════════════════════════════════════════════
+   SCAN RECEIPT TAB
+   ═══════════════════════════════════════════════════════════ */
+function ScanReceiptTab() {
+  const [error, setError] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const [scanResult, setScanResult] = useState(null);
+  const [pasteUrl, setPasteUrl] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [saveSuccess, setSaveSuccess] = useState(false);
+  const cameraRef = useRef(null);
+  const uploadRef = useRef(null);
+
+  const handleFileUpload = async (file, source) => {
+    if (!file) return;
+    setError(null);
+    setLoading(true);
+    setScanResult(null);
+    setSaveSuccess(false);
+    try {
+      const formData = new FormData();
+      formData.append('file', file);
+      const response = await fetch('/api/receipts/scan', {
+        method: 'POST',
+        body: formData,
+      });
+      if (!response.ok) {
+        let msg = `Scan failed (${response.status})`;
+        try {
+          const body = await response.json();
+          if (body.error) msg = body.error;
+        } catch (_) {}
+        throw new Error(msg);
+      }
+      const result = await response.json();
+      setScanResult({ ...result, receiptSource: source });
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handlePasteLink = async () => {
+    if (!pasteUrl.trim()) return;
+    setError(null);
+    setLoading(true);
+    setScanResult(null);
+    setSaveSuccess(false);
+    try {
+      const result = await api.post('/receipts/scan', { url: pasteUrl.trim() });
+      setScanResult({ ...result, receiptSource: 'url', receiptImageUrl: pasteUrl.trim() });
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleSavePurchase = async () => {
+    if (!scanResult) return;
+    setError(null);
+    setSaving(true);
+    try {
+      await api.post('/purchases', {
+        vendorId: scanResult.vendorId,
+        vendorName: scanResult.vendorName,
+        date: scanResult.date || nowISO(),
+        items: scanResult.items || [],
+        subtotal: scanResult.subtotal,
+        tax: scanResult.tax,
+        total: scanResult.total,
+        paymentMethod: scanResult.paymentMethod,
+        receiptImageUrl: scanResult.receiptImageUrl || null,
+        receiptSource: scanResult.receiptSource || 'scan',
+      });
+      setSaveSuccess(true);
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div>
+      <ErrorBanner message={error} onDismiss={() => setError(null)} />
+
+      {/* Three big action buttons */}
+      <div style={{ display: 'flex', gap: 16, marginBottom: 24, flexWrap: 'wrap' }}>
+        {/* Take Photo */}
+        <Card
+          onClick={() => cameraRef.current?.click()}
+          style={{
+            flex: 1,
+            minWidth: 200,
+            textAlign: 'center',
+            padding: '32px 20px',
+            cursor: 'pointer',
+            border: `2px dashed ${COLORS.primary}40`,
+          }}
+        >
+          <div style={{ fontSize: 40, marginBottom: 8 }}>📷</div>
+          <div style={{ fontSize: 16, fontWeight: 700, color: COLORS.primary }}>Take Photo</div>
+          <div style={{ fontSize: 13, color: COLORS.textSecondary, marginTop: 4 }}>Use device camera</div>
+          <input
+            ref={cameraRef}
+            type="file"
+            accept="image/*"
+            capture="environment"
+            style={{ display: 'none' }}
+            onChange={(e) => handleFileUpload(e.target.files[0], 'camera')}
+          />
+        </Card>
+
+        {/* Upload File */}
+        <Card
+          onClick={() => uploadRef.current?.click()}
+          style={{
+            flex: 1,
+            minWidth: 200,
+            textAlign: 'center',
+            padding: '32px 20px',
+            cursor: 'pointer',
+            border: `2px dashed ${COLORS.success}40`,
+          }}
+        >
+          <div style={{ fontSize: 40, marginBottom: 8 }}>📁</div>
+          <div style={{ fontSize: 16, fontWeight: 700, color: COLORS.success }}>Upload File</div>
+          <div style={{ fontSize: 13, color: COLORS.textSecondary, marginTop: 4 }}>Image or PDF</div>
+          <input
+            ref={uploadRef}
+            type="file"
+            accept="image/*,.pdf"
+            style={{ display: 'none' }}
+            onChange={(e) => handleFileUpload(e.target.files[0], 'upload')}
+          />
+        </Card>
+
+        {/* Paste Link */}
+        <Card
+          style={{
+            flex: 1,
+            minWidth: 200,
+            textAlign: 'center',
+            padding: '32px 20px',
+            border: `2px dashed ${COLORS.accent}40`,
+          }}
+        >
+          <div style={{ fontSize: 40, marginBottom: 8 }}>🔗</div>
+          <div style={{ fontSize: 16, fontWeight: 700, color: COLORS.accent, marginBottom: 12 }}>Paste Link</div>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <input
+              type="text"
+              placeholder="https://..."
+              value={pasteUrl}
+              onChange={(e) => setPasteUrl(e.target.value)}
+              style={{
+                flex: 1,
+                padding: '8px 12px',
+                border: `1.5px solid ${COLORS.border}`,
+                borderRadius: 8,
+                fontSize: 13,
+              }}
+            />
+            <Button onClick={handlePasteLink} style={{ fontSize: 13, padding: '8px 16px' }}>Scan</Button>
+          </div>
+        </Card>
+      </div>
+
+      {/* Loading spinner */}
+      {loading && (
+        <Card style={{ textAlign: 'center', padding: 40 }}>
+          <div style={{ fontSize: 32, marginBottom: 12, animation: 'spin 1s linear infinite' }}>⏳</div>
+          <div style={{ fontSize: 16, color: COLORS.textSecondary }}>Scanning receipt...</div>
+          <style>{`@keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }`}</style>
+        </Card>
+      )}
+
+      {/* Scan result preview */}
+      {scanResult && !loading && (
+        <Card style={{ border: `2px solid ${COLORS.success}40` }}>
+          <div style={{ fontSize: 18, fontWeight: 700, marginBottom: 16, color: COLORS.primary }}>
+            Scan Results
+          </div>
+
+          {/* Vendor & date */}
+          <div style={{ display: 'flex', gap: 24, marginBottom: 16, flexWrap: 'wrap', fontSize: 14 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <strong>Vendor:</strong>
+              <span>{scanResult.vendorName || 'Unknown'}</span>
+              {scanResult.isNewVendor && <Badge text="NEW" color={COLORS.accent} />}
+            </div>
+            <div><strong>Date:</strong> {fmtDate(scanResult.date)}</div>
+            {scanResult.paymentMethod && <div><strong>Payment:</strong> {scanResult.paymentMethod}</div>}
+          </div>
+
+          {/* Items table */}
+          {(scanResult.items || []).length > 0 && (
+            <div style={{ marginBottom: 16 }}>
+              <Table
+                columns={[
+                  { label: 'Item', key: 'name' },
+                  { label: 'Qty', key: 'quantity' },
+                  { label: 'Unit', key: 'unit', render: (r) => r.unit || '-' },
+                  { label: 'Unit Price', key: 'unitPrice', render: (r) => fmt$(r.unitPrice) },
+                  { label: 'Total', key: 'total', render: (r) => fmt$(r.total || (r.quantity * r.unitPrice)) },
+                  {
+                    label: 'Catalog Match',
+                    key: 'catalogMatch',
+                    render: (r) => r.catalogItemId
+                      ? <Badge text="Matched" color={COLORS.success} />
+                      : <Badge text="New" color={COLORS.accent} />,
+                  },
+                ]}
+                data={scanResult.items}
+              />
+            </div>
+          )}
+
+          {/* Totals */}
+          <div style={{
+            display: 'flex',
+            gap: 24,
+            padding: '12px 0',
+            borderTop: `1px solid ${COLORS.border}`,
+            fontSize: 14,
+            fontWeight: 600,
+            flexWrap: 'wrap',
+          }}>
+            <div>Subtotal: {fmt$(scanResult.subtotal)}</div>
+            <div>Tax: {fmt$(scanResult.tax)}</div>
+            <div style={{ fontSize: 16, color: COLORS.primary }}>Total: {fmt$(scanResult.total)}</div>
+          </div>
+
+          {/* Save button */}
+          <div style={{ marginTop: 16, display: 'flex', gap: 12 }}>
+            {saveSuccess ? (
+              <div style={{ color: COLORS.success, fontWeight: 700, padding: '10px 0', fontSize: 14 }}>
+                Purchase saved successfully!
+              </div>
+            ) : (
+              <Button onClick={handleSavePurchase} style={{ fontSize: 14 }}>
+                {saving ? 'Saving...' : 'Save Purchase'}
+              </Button>
+            )}
+            <Button variant="ghost" onClick={() => { setScanResult(null); setSaveSuccess(false); setPasteUrl(''); }}>
+              Clear
+            </Button>
+          </div>
+        </Card>
+      )}
+    </div>
+  );
+}
+
+/* ═══════════════════════════════════════════════════════════
+   MAIN INVENTORY SCREEN
+   ═══════════════════════════════════════════════════════════ */
+export default function InventoryScreen() {
+  const [activeTab, setActiveTab] = useState('purchases');
+
+  const renderTab = () => {
+    switch (activeTab) {
+      case 'purchases': return <PurchasesTab />;
+      case 'items':     return <ItemCatalogTab />;
+      case 'vendors':   return <VendorsTab />;
+      case 'scan':      return <ScanReceiptTab />;
+      default:          return <PurchasesTab />;
+    }
+  };
+
+  return (
+    <div style={{ padding: 24 }}>
+      <PageHeader
+        title="Inventory Management"
+        subtitle="Track purchases, manage items and vendors, scan receipts"
+      />
+      <TabBar activeTab={activeTab} onTabChange={setActiveTab} />
+      {renderTab()}
+    </div>
+  );
+}
