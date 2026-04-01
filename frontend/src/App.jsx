@@ -20,6 +20,7 @@ import EmpShiftsScreen from './components/EmpShiftsScreen';
 import EmpClockScreen from './components/EmpClockScreen';
 import CostAnalyticsScreen from './components/CostAnalyticsScreen';
 import InventorySettingsScreen from './components/InventorySettingsScreen';
+import InvoiceHistoryScreen from './components/InvoiceHistoryScreen';
 
 /* ─── Module Config (Admin / Manager) ─── */
 const MODULES = {
@@ -43,6 +44,7 @@ const MODULES = {
     icon: '\u{1F4E6}',
     features: [
       { id: 'inventory',      label: 'Inventory',      icon: '\u{1F4E6}', feature: 'inventory' },
+      { id: 'invoice_history', label: 'Invoice History', icon: '\u{1F4CB}', feature: 'inventory' },
       { id: 'cost_analytics', label: 'Cost Analytics',  icon: '\u{1F4CA}', feature: 'cost_analytics' },
       { id: 'inventory_settings', label: 'Settings', icon: '\u2699\uFE0F', feature: 'inventory_settings' },
     ],
@@ -403,6 +405,8 @@ export default function App() {
       // Inventory screens
       case 'inventory':
         return <InventoryScreen />;
+      case 'invoice_history':
+        return <InvoiceHistoryScreen />;
       case 'cost_analytics':
         return <CostAnalyticsScreen />;
       case 'inventory_settings':
