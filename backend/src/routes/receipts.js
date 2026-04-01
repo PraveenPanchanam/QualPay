@@ -5,6 +5,7 @@ const path = require('path');
 const multer = require('multer');
 const { Vendor, ItemCatalog } = require('../models');
 const { Op } = require('sequelize');
+const { getAnthropicApiKey } = require('../utils/getApiKey');
 
 // Multer setup for file uploads
 const storage = multer.diskStorage({
@@ -68,10 +69,11 @@ function detectMediaType(buffer, filename) {
 // POST /api/receipts/scan — accept receipt image and return structured extraction
 router.post('/scan', upload.single('image'), async (req, res) => {
   try {
-    // Check for API key
-    if (!process.env.ANTHROPIC_API_KEY) {
+    // Get API key from tenant settings or env var
+    const apiKey = await getAnthropicApiKey();
+    if (!apiKey) {
       return res.status(503).json({
-        error: 'Receipt scanning not configured. Set ANTHROPIC_API_KEY environment variable.',
+        error: 'Anthropic API key not configured. Go to Inventory Settings to add your API key.',
       });
     }
 
@@ -144,7 +146,7 @@ router.post('/scan', upload.single('image'), async (req, res) => {
 
     // Call Claude Vision
     const Anthropic = require('@anthropic-ai/sdk');
-    const client = new Anthropic();
+    const client = new Anthropic({ apiKey });
 
     const visionResponse = await client.messages.create({
       model: 'claude-sonnet-4-20250514',
