@@ -15,6 +15,7 @@ const authRouter = require('./routes/auth');
 const vendorsRouter = require('./routes/vendors');
 const itemsRouter = require('./routes/items');
 const purchasesRouter = require('./routes/purchases');
+const analyticsRouter = require('./routes/analytics');
 
 const app = express();
 const PORT = process.env.PORT || 3001;
@@ -40,6 +41,7 @@ app.use('/api/auth', authRouter);
 app.use('/api/vendors', vendorsRouter);
 app.use('/api/items', itemsRouter);
 app.use('/api/purchases', purchasesRouter);
+app.use('/api/analytics', analyticsRouter);
 
 // Health check
 app.get('/api/health', (req, res) => {
