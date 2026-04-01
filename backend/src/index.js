@@ -37,6 +37,7 @@ app.use('/api/time-entries', timeEntriesRouter);
 app.use('/api/roles', rolesRouter);
 app.use('/api/auth', authRouter);
 app.use('/api/vendors', vendorsRouter);
+app.use('/api/items', itemsRouter);
 
 // Health check
 app.get('/api/health', (req, res) => {
