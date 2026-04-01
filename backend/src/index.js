@@ -23,6 +23,7 @@ const analyticsRouter = require('./routes/analytics');
 const receiptsRouter = require('./routes/receipts');
 const settingsRouter = require('./routes/settings');
 const gdriveRouter = require('./routes/gdrive');
+const invoiceHistoryRouter = require('./routes/invoiceHistory');
 const { startSweepScheduler } = require('./jobs/sweepScheduler');
 
 const app = express();
@@ -53,6 +54,7 @@ app.use('/api/analytics', analyticsRouter);
 app.use('/api/receipts', receiptsRouter);
 app.use('/api/settings', settingsRouter);
 app.use('/api/gdrive', gdriveRouter);
+app.use('/api/invoice-history', invoiceHistoryRouter);
 
 // Static file serving for receipt images
 app.use('/receipts', express.static('/app/receipts'));

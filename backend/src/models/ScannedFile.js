@@ -37,6 +37,26 @@ const ScannedFile = sequelize.define('ScannedFile', {
     type: DataTypes.INTEGER,
     allowNull: true,
   },
+  vendorName: {
+    type: DataTypes.STRING,
+    allowNull: true,
+  },
+  invoiceDate: {
+    type: DataTypes.DATEONLY,
+    allowNull: true,
+  },
+  invoiceTotal: {
+    type: DataTypes.DECIMAL(10, 2),
+    allowNull: true,
+  },
+  itemCount: {
+    type: DataTypes.INTEGER,
+    allowNull: true,
+  },
+  invoiceNumber: {
+    type: DataTypes.STRING,
+    allowNull: true,
+  },
   errorMessage: {
     type: DataTypes.TEXT,
     allowNull: true,

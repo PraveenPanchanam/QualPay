@@ -2,8 +2,10 @@ const express = require('express');
 const router = express.Router();
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const multer = require('multer');
 const { scanReceiptImage } = require('../utils/scanReceipt');
+const { ScannedFile } = require('../models');
 
 // Multer setup for file uploads
 const storage = multer.diskStorage({
@@ -127,8 +129,57 @@ router.post('/scan', upload.single('image'), async (req, res) => {
       });
     }
 
+    // Generate MD5 hash of the image data for duplicate detection
+    const contentHash = crypto.createHash('md5').update(base64Data).digest('hex');
+
+    // Determine source type
+    const source = req.file ? 'upload' : (req.body.imageData ? 'camera' : 'upload');
+
+    // Check if this exact content was already processed
+    const existing = await ScannedFile.findOne({
+      where: {
+        tenantId: 1,
+        sourceFileId: contentHash,
+        status: 'scanned',
+      },
+    });
+
+    if (existing) {
+      return res.json({
+        alreadyProcessed: true,
+        existingPurchaseId: existing.purchaseId,
+        message: `This receipt was already processed on ${existing.scannedAt?.toISOString?.() || 'unknown date'}.`,
+        scannedFileId: existing.id,
+      });
+    }
+
     // Use shared scan utility
     const result = await scanReceiptImage(base64Data, mediaType, receiptImageUrl);
+
+    // Create ScannedFile record for tracking
+    const fileName = req.file?.originalname || req.body.url || 'camera-capture';
+    try {
+      await ScannedFile.create({
+        tenantId: 1,
+        source,
+        sourceFileId: contentHash,
+        fileName: typeof fileName === 'string' ? fileName.substring(0, 255) : 'receipt',
+        fileType: mediaType,
+        status: 'scanned',
+        vendorName: result.vendor?.name || null,
+        invoiceDate: result.date || null,
+        invoiceTotal: result.total || null,
+        itemCount: result.items?.length || 0,
+        invoiceNumber: result.invoiceNumber || null,
+        scannedAt: new Date(),
+      });
+    } catch (dbErr) {
+      // Ignore duplicate constraint errors
+      if (!dbErr.name?.includes('SequelizeUniqueConstraint')) {
+        console.error('Failed to record scanned file:', dbErr.message);
+      }
+    }
+
     res.json(result);
   } catch (error) {
     console.error('Error scanning receipt:', error);

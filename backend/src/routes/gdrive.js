@@ -237,8 +237,20 @@ async function runAutoSweep(tenantId = 1) {
       });
       const scannedSet = new Set(alreadyScanned.map((s) => s.sourceFileId));
 
-      // Filter to only new files
-      const newFiles = files.filter((f) => !scannedSet.has(f.id));
+      // ALSO check by fileName to catch files that may have been re-uploaded with a new Drive ID
+      const fileNames = files.map((f) => f.name);
+      const alreadyScannedByName = await ScannedFile.findAll({
+        where: {
+          tenantId,
+          fileName: fileNames,
+          status: 'scanned',
+        },
+        attributes: ['fileName'],
+      });
+      const scannedNameSet = new Set(alreadyScannedByName.map((s) => s.fileName));
+
+      // Filter to only new files (not matched by sourceFileId OR fileName)
+      const newFiles = files.filter((f) => !scannedSet.has(f.id) && !scannedNameSet.has(f.name));
       totalNewFiles += newFiles.length;
 
       // Scan and save each new file
@@ -247,7 +259,7 @@ async function runAutoSweep(tenantId = 1) {
           const scanResult = await fetchAndScanFile(file.id, file.name, apiKey);
           const purchase = await savePurchaseFromScan(scanResult, tenantId);
 
-          // Record scanned file
+          // Record scanned file with enriched invoice detail
           await ScannedFile.create({
             tenantId,
             source: 'gdrive',
@@ -256,6 +268,11 @@ async function runAutoSweep(tenantId = 1) {
             fileType: file.mimeType,
             status: 'scanned',
             purchaseId: purchase.id,
+            vendorName: scanResult.vendor?.name || null,
+            invoiceDate: scanResult.date || null,
+            invoiceTotal: scanResult.total || null,
+            itemCount: scanResult.items?.length || 0,
+            invoiceNumber: scanResult.invoiceNumber || null,
             scannedAt: new Date(),
           });
 
@@ -355,9 +372,28 @@ router.post('/scan-file', async (req, res) => {
       return res.status(400).json({ error: 'fileId is required' });
     }
 
+    // Check if this file was already scanned successfully
+    const existing = await ScannedFile.findOne({
+      where: {
+        tenantId: 1,
+        source: 'gdrive',
+        sourceFileId: fileId,
+        status: 'scanned',
+      },
+    });
+
+    if (existing) {
+      return res.json({
+        alreadyProcessed: true,
+        existingPurchaseId: existing.purchaseId,
+        message: `This file was already processed on ${existing.scannedAt?.toISOString?.() || 'unknown date'}.`,
+        scannedFileId: existing.id,
+      });
+    }
+
     const result = await fetchAndScanFile(fileId, fileName || 'receipt', apiKey);
 
-    // Record successful scan
+    // Record successful scan with enriched detail
     try {
       await ScannedFile.create({
         tenantId: 1,
@@ -366,6 +402,11 @@ router.post('/scan-file', async (req, res) => {
         fileName: fileName || 'receipt',
         fileType: null,
         status: 'scanned',
+        vendorName: result.vendor?.name || null,
+        invoiceDate: result.date || null,
+        invoiceTotal: result.total || null,
+        itemCount: result.items?.length || 0,
+        invoiceNumber: result.invoiceNumber || null,
         scannedAt: new Date(),
       });
     } catch (dbErr) {
@@ -431,9 +472,27 @@ router.post('/scan-folder', async (req, res) => {
     // List files
     const files = await listFolderFiles(folderId, apiKey);
 
-    // Scan each file
+    // Check which files were already scanned
+    const fileIds = files.map((f) => f.id);
+    const alreadyScanned = await ScannedFile.findAll({
+      where: {
+        tenantId: 1,
+        source: 'gdrive',
+        sourceFileId: fileIds,
+        status: 'scanned',
+      },
+      attributes: ['sourceFileId'],
+    });
+    const scannedSet = new Set(alreadyScanned.map((s) => s.sourceFileId));
+
+    // Scan each file, skipping already-scanned ones
     const results = [];
     for (const file of files) {
+      if (scannedSet.has(file.id)) {
+        results.push({ fileName: file.name, success: true, status: 'skipped', reason: 'Already processed' });
+        continue;
+      }
+
       try {
         const data = await fetchAndScanFile(file.id, file.name, apiKey);
         results.push({ fileName: file.name, success: true, data });
@@ -444,10 +503,11 @@ router.post('/scan-folder', async (req, res) => {
     }
 
     const totalScanned = results.length;
-    const totalSuccess = results.filter((r) => r.success).length;
+    const totalSuccess = results.filter((r) => r.success && r.status !== 'skipped').length;
     const totalFailed = results.filter((r) => !r.success).length;
+    const totalSkipped = results.filter((r) => r.status === 'skipped').length;
 
-    res.json({ results, totalScanned, totalSuccess, totalFailed });
+    res.json({ results, totalScanned, totalSuccess, totalFailed, totalSkipped });
   } catch (error) {
     console.error('Error scanning Google Drive folder:', error);
     const status = error.statusCode || 500;
@@ -547,6 +607,8 @@ router.get('/sweep-status', async (req, res) => {
   }
 });
 
-// Export runAutoSweep for use by the scheduler
+// Export runAutoSweep and helpers for use by the scheduler and reprocess endpoint
 module.exports = router;
 module.exports.runAutoSweep = runAutoSweep;
+module.exports.fetchAndScanFile = fetchAndScanFile;
+module.exports.savePurchaseFromScan = savePurchaseFromScan;
