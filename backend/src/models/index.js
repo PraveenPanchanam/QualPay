@@ -5,6 +5,8 @@ const TimeEntry = require('./TimeEntry');
 const Tenant = require('./Tenant');
 const Role = require('./Role');
 const RolePrivilege = require('./RolePrivilege');
+const Vendor = require('./Vendor');
+const ItemCatalog = require('./ItemCatalog');
 
 // Define associations
 Employee.hasMany(Shift, { foreignKey: 'assignedTo', as: 'shifts' });
@@ -25,6 +27,12 @@ RolePrivilege.belongsTo(Role, { foreignKey: 'roleId', as: 'role' });
 Role.hasMany(Employee, { foreignKey: 'roleId', as: 'employees' });
 Employee.belongsTo(Role, { foreignKey: 'roleId', as: 'role' });
 
+Tenant.hasMany(Vendor, { foreignKey: 'tenantId', as: 'vendors' });
+Vendor.belongsTo(Tenant, { foreignKey: 'tenantId', as: 'tenant' });
+
+Tenant.hasMany(ItemCatalog, { foreignKey: 'tenantId', as: 'items' });
+ItemCatalog.belongsTo(Tenant, { foreignKey: 'tenantId', as: 'tenant' });
+
 module.exports = {
   Employee,
   Shift,
@@ -33,4 +41,6 @@ module.exports = {
   Tenant,
   Role,
   RolePrivilege,
+  Vendor,
+  ItemCatalog,
 };
