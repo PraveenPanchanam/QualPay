@@ -2,8 +2,12 @@ require('dotenv').config();
 
 const express = require('express');
 const cors = require('cors');
+const fs = require('fs');
 const sequelize = require('./database');
 const seed = require('./seed');
+
+// Ensure receipts directory exists
+if (!fs.existsSync('/app/receipts')) fs.mkdirSync('/app/receipts', { recursive: true });
 
 // Import routes
 const employeesRouter = require('./routes/employees');
@@ -16,6 +20,7 @@ const vendorsRouter = require('./routes/vendors');
 const itemsRouter = require('./routes/items');
 const purchasesRouter = require('./routes/purchases');
 const analyticsRouter = require('./routes/analytics');
+const receiptsRouter = require('./routes/receipts');
 
 const app = express();
 const PORT = process.env.PORT || 3001;
@@ -42,6 +47,10 @@ app.use('/api/vendors', vendorsRouter);
 app.use('/api/items', itemsRouter);
 app.use('/api/purchases', purchasesRouter);
 app.use('/api/analytics', analyticsRouter);
+app.use('/api/receipts', receiptsRouter);
+
+// Static file serving for receipt images
+app.use('/receipts', express.static('/app/receipts'));
 
 // Health check
 app.get('/api/health', (req, res) => {
