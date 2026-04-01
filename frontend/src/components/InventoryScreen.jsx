@@ -272,6 +272,7 @@ function ItemCatalogTab() {
   const [editingItem, setEditingItem] = useState(null);
   const [showAddForm, setShowAddForm] = useState(false);
   const [addForm, setAddForm] = useState({ name: '', category: '', unit: '' });
+  const [recategorizing, setRecategorizing] = useState(false);
 
   const fetchData = useCallback(async () => {
     setLoading(true);
@@ -322,6 +323,22 @@ function ItemCatalogTab() {
     }
   };
 
+  const handleRecategorize = async () => {
+    setRecategorizing(true);
+    setError(null);
+    try {
+      const result = await api.post('/items/recategorize', {});
+      fetchData();
+      if (result.updated === 0) {
+        setError('No new items to recategorize.');
+      }
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setRecategorizing(false);
+    }
+  };
+
   if (loading) return <div style={{ padding: 24 }}>Loading...</div>;
 
   // Filter items
@@ -361,8 +378,16 @@ function ItemCatalogTab() {
             ]}
           />
         </div>
-        <div style={{ paddingBottom: 14 }}>
+        <div style={{ paddingBottom: 14, display: 'flex', gap: 8 }}>
           <Button onClick={() => setShowAddForm(true)}>+ Add Item</Button>
+          <Button
+            variant="ghost"
+            onClick={handleRecategorize}
+            disabled={recategorizing}
+            style={{ fontSize: 13, opacity: recategorizing ? 0.6 : 1 }}
+          >
+            {recategorizing ? 'Categorizing...' : 'Re-categorize All New'}
+          </Button>
         </div>
       </div>
 

@@ -1,6 +1,7 @@
 const { Vendor, ItemCatalog } = require('../models');
 const { Op } = require('sequelize');
 const { getAnthropicApiKey } = require('./getApiKey');
+const { categorizeItems } = require('./categorize');
 
 // Simple keyword-to-category mapping
 function guessCategory(itemName) {
@@ -47,25 +48,56 @@ async function scanReceiptImage(base64Data, mediaType, receiptImageUrl) {
   const Anthropic = require('@anthropic-ai/sdk');
   const client = new Anthropic({ apiKey });
 
+  // Build the content block based on media type
+  const promptText = `Extract ALL information from this receipt/invoice. Return ONLY a valid JSON object (no markdown, no explanation) with this exact structure:
+{
+  "vendor": "store/vendor name",
+  "date": "YYYY-MM-DD",
+  "items": [{
+    "name": "short item name (e.g. Basmati Rice)",
+    "description": "full description as printed on receipt (e.g. TILDA BASMATI RICE 10LB BAG)",
+    "brand": "brand name if visible (e.g. Tilda)",
+    "upc": "UPC/barcode number if visible (e.g. 012345678901)",
+    "sku": "SKU/item code if visible (e.g. ITM-4523)",
+    "quantity": 1,
+    "unit": "each",
+    "size": "pack size if visible (e.g. 10lb, 750ml, 6-pack)",
+    "unitPrice": 0.00,
+    "totalPrice": 0.00
+  }],
+  "subtotal": 0.00,
+  "tax": 0.00,
+  "total": 0.00,
+  "paymentMethod": "cash or card or null",
+  "invoiceNumber": "invoice/receipt number if visible"
+}
+Rules:
+- Extract EVERY line item, do not skip any
+- "name" should be a clean, short product name suitable for a catalog
+- "description" should be the EXACT text as printed on the receipt for that item
+- Capture UPC/barcode numbers, SKU/item codes, brand names wherever visible
+- "size" is the package size (10lb, 750ml, 24oz, 6-pack, etc)
+- For quantity, default to 1 if not clear
+- For unit, guess from context (lb, kg, each, oz, case, bottle, bag, etc)
+- If a value is not visible, use null
+Return ONLY valid JSON.`;
+
+  const isPdf = mediaType === 'application/pdf';
+  const validImageTypes = ['image/jpeg', 'image/png', 'image/gif', 'image/webp'];
+
+  // If media type isn't recognized as image or PDF, default to jpeg
+  const resolvedMediaType = isPdf ? 'application/pdf' : (validImageTypes.includes(mediaType) ? mediaType : 'image/jpeg');
+
+  const contentBlock = isPdf
+    ? { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: base64Data } }
+    : { type: 'image', source: { type: 'base64', media_type: resolvedMediaType, data: base64Data } };
+
   const visionResponse = await client.messages.create({
     model: 'claude-sonnet-4-20250514',
     max_tokens: 4096,
     messages: [{
       role: 'user',
-      content: [
-        {
-          type: 'image',
-          source: {
-            type: 'base64',
-            media_type: mediaType,
-            data: base64Data,
-          },
-        },
-        {
-          type: 'text',
-          text: 'Extract all information from this receipt. Return ONLY a valid JSON object (no markdown, no explanation) with this exact structure: { "vendor": "store name", "date": "YYYY-MM-DD", "items": [{ "name": "item name", "quantity": 1, "unit": "each", "unitPrice": 0.00, "totalPrice": 0.00 }], "subtotal": 0.00, "tax": 0.00, "total": 0.00, "paymentMethod": "cash or card or null" }. If you cannot determine a value, use null. For quantity, default to 1. For unit, guess from context (lb, kg, each, oz, etc).',
-        },
-      ],
+      content: [contentBlock, { type: 'text', text: promptText }],
     }],
   });
 
@@ -110,33 +142,90 @@ async function scanReceiptImage(base64Data, mediaType, receiptImageUrl) {
   // Auto-match items
   const matchedItems = [];
   if (extracted.items && Array.isArray(extracted.items)) {
-    for (const item of extracted.items) {
+    // First pass: identify which items need categorization (not yet in catalog)
+    const itemsToCateg = [];
+    const itemIndices = [];
+    const existingMatches = {}; // index -> existing catalog item
+
+    for (let i = 0; i < extracted.items.length; i++) {
+      const item = extracted.items[i];
+      if (item.name) {
+        const existingItem = await ItemCatalog.findOne({
+          where: { name: { [Op.iLike]: `%${item.name}%` } },
+        });
+        if (existingItem) {
+          existingMatches[i] = existingItem;
+        } else {
+          itemsToCateg.push(item);
+          itemIndices.push(i);
+        }
+      }
+    }
+
+    // Batch categorize new items with AI
+    let categorized = [];
+    if (itemsToCateg.length > 0) {
+      try {
+        categorized = await categorizeItems(itemsToCateg);
+      } catch (e) {
+        console.error('AI categorization failed, falling back to keyword:', e.message);
+        categorized = itemsToCateg.map(item => ({ ...item, category: guessCategory(item.name) }));
+      }
+    }
+
+    // Build a map from original index to AI-assigned category
+    const categoryMap = {};
+    for (let j = 0; j < itemIndices.length; j++) {
+      categoryMap[itemIndices[j]] = categorized[j]?.category || 'other';
+    }
+
+    // Second pass: create catalog entries and build matched items
+    for (let i = 0; i < extracted.items.length; i++) {
+      const item = extracted.items[i];
       let catalogResult = { id: null, isNew: false };
 
       if (item.name) {
-        const existingItem = await ItemCatalog.findOne({
-          where: {
-            name: { [Op.iLike]: `%${item.name}%` },
-          },
-        });
-
-        if (existingItem) {
-          catalogResult = { id: existingItem.id, isNew: false };
+        if (existingMatches[i]) {
+          catalogResult = { id: existingMatches[i].id, isNew: false };
         } else {
-          const category = guessCategory(item.name);
+          const category = categoryMap[i] || guessCategory(item.name);
           const newItem = await ItemCatalog.create({
             name: item.name,
+            description: item.description || null,
             category,
+            brand: item.brand || null,
+            upc: item.upc || null,
+            sku: item.sku || null,
             defaultUnit: item.unit || 'each',
+            defaultSize: item.size || null,
             isNew: true,
             tenantId: 1,
           });
           catalogResult = { id: newItem.id, isNew: true };
         }
+
+        // Update existing catalog item with new info if fields were empty
+        if (catalogResult.id && !catalogResult.isNew) {
+          const updates = {};
+          const existing = await ItemCatalog.findByPk(catalogResult.id);
+          if (existing) {
+            if (!existing.upc && item.upc) updates.upc = item.upc;
+            if (!existing.sku && item.sku) updates.sku = item.sku;
+            if (!existing.brand && item.brand) updates.brand = item.brand;
+            if (!existing.description && item.description) updates.description = item.description;
+            if (!existing.defaultSize && item.size) updates.defaultSize = item.size;
+            if (Object.keys(updates).length > 0) await existing.update(updates);
+          }
+        }
       }
 
       matchedItems.push({
         name: item.name,
+        description: item.description || null,
+        brand: item.brand || null,
+        upc: item.upc || null,
+        sku: item.sku || null,
+        size: item.size || null,
         quantity: item.quantity || 1,
         unit: item.unit || 'each',
         unitPrice: item.unitPrice || 0,

@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const { ItemCatalog, PurchaseItem } = require('../models');
 const { Op } = require('sequelize');
+const { categorizeItems } = require('../utils/categorize');
 
 // GET /api/items — list items with optional filters
 router.get('/', async (req, res) => {
@@ -41,6 +42,33 @@ router.get('/categories', async (req, res) => {
   } catch (error) {
     console.error('Error fetching categories:', error);
     res.status(500).json({ error: 'Failed to fetch categories' });
+  }
+});
+
+// POST /api/items/recategorize — re-run AI categorization on items
+router.post('/recategorize', async (req, res) => {
+  try {
+    const { itemIds } = req.body; // optional - if empty, recategorize all isNew items
+    const where = itemIds && itemIds.length > 0 ? { id: itemIds } : { isNew: true };
+    const items = await ItemCatalog.findAll({ where });
+
+    if (items.length === 0) {
+      return res.json({ updated: 0, items: [] });
+    }
+
+    const categorized = await categorizeItems(
+      items.map(i => ({ name: i.name, brand: i.brand, description: i.description }))
+    );
+
+    for (let i = 0; i < items.length; i++) {
+      await items[i].update({ category: categorized[i].category });
+    }
+
+    const updated = await ItemCatalog.findAll({ where });
+    res.json({ updated: items.length, items: updated });
+  } catch (error) {
+    console.error('Error recategorizing items:', error);
+    res.status(500).json({ error: 'Failed to recategorize items' });
   }
 });
 
