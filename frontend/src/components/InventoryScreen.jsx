@@ -273,6 +273,8 @@ function ItemCatalogTab() {
   const [showAddForm, setShowAddForm] = useState(false);
   const [addForm, setAddForm] = useState({ name: '', category: '', unit: '' });
   const [recategorizing, setRecategorizing] = useState(false);
+  const [deduplicating, setDeduplicating] = useState(false);
+  const [dedupResult, setDedupResult] = useState(null);
 
   const fetchData = useCallback(async () => {
     setLoading(true);
@@ -339,6 +341,24 @@ function ItemCatalogTab() {
     }
   };
 
+  const handleDeduplicate = async () => {
+    setDeduplicating(true);
+    setError(null);
+    setDedupResult(null);
+    try {
+      const result = await api.post('/items/deduplicate', {});
+      setDedupResult(result);
+      fetchData();
+      if (result.merged === 0) {
+        setDedupResult({ merged: 0, message: 'No duplicates found.' });
+      }
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setDeduplicating(false);
+    }
+  };
+
   if (loading) return <div style={{ padding: 24 }}>Loading...</div>;
 
   // Filter items
@@ -388,8 +408,42 @@ function ItemCatalogTab() {
           >
             {recategorizing ? 'Categorizing...' : 'Re-categorize All New'}
           </Button>
+          <Button
+            variant="ghost"
+            onClick={handleDeduplicate}
+            disabled={deduplicating}
+            style={{ fontSize: 13, opacity: deduplicating ? 0.6 : 1 }}
+          >
+            {deduplicating ? 'Deduplicating...' : `Deduplicate (${items.length} items)`}
+          </Button>
         </div>
       </div>
+
+      {/* Dedup result banner */}
+      {dedupResult && (
+        <div style={{
+          background: dedupResult.merged > 0 ? COLORS.success + '15' : COLORS.primary + '10',
+          border: `1px solid ${dedupResult.merged > 0 ? COLORS.success : COLORS.primary}40`,
+          color: dedupResult.merged > 0 ? COLORS.success : COLORS.textPrimary,
+          padding: '10px 16px',
+          borderRadius: 8,
+          marginBottom: 16,
+          display: 'flex',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          fontSize: 14,
+        }}>
+          <span>
+            {dedupResult.merged > 0
+              ? `Merged ${dedupResult.merged} duplicates. ${dedupResult.totalAfter} unique items remaining.`
+              : dedupResult.message || 'No duplicates found.'}
+          </span>
+          <span
+            onClick={() => setDedupResult(null)}
+            style={{ cursor: 'pointer', fontWeight: 700, marginLeft: 12 }}
+          >X</span>
+        </div>
+      )}
 
       {/* Add Item form */}
       {showAddForm && (

@@ -45,6 +45,18 @@ router.get('/categories', async (req, res) => {
   }
 });
 
+// POST /api/items/deduplicate — run deduplication on the entire catalog
+router.post('/deduplicate', async (req, res) => {
+  try {
+    const { deduplicateItems } = require('../utils/deduplicateItems');
+    const report = await deduplicateItems();
+    res.json(report);
+  } catch (error) {
+    console.error('Error deduplicating items:', error);
+    res.status(500).json({ error: 'Failed to deduplicate items' });
+  }
+});
+
 // POST /api/items/recategorize — re-run AI categorization on items
 router.post('/recategorize', async (req, res) => {
   try {
