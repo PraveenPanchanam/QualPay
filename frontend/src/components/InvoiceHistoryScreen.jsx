@@ -24,12 +24,26 @@ const STATUS_COLORS = {
   scanned: COLORS.success,
   failed: COLORS.error,
   skipped: COLORS.textSecondary,
+  needs_review: '#F57C00',
 };
 
 const STATUS_LABELS = {
   scanned: 'Scanned',
   failed: 'Failed',
   skipped: 'Skipped',
+  needs_review: 'Needs Review',
+};
+
+const VALIDATION_COLORS = {
+  complete: COLORS.success,
+  needs_review: '#F57C00',
+  failed: COLORS.error,
+};
+
+const SEVERITY_COLORS = {
+  critical: COLORS.error,
+  important: '#F57C00',
+  warning: '#FFA726',
 };
 
 export default function InvoiceHistoryScreen() {
@@ -162,6 +176,29 @@ export default function InvoiceHistoryScreen() {
       render: (row) => row.itemCount != null ? row.itemCount : '-',
     },
     {
+      label: 'Quality',
+      key: 'validationScore',
+      render: (row) => {
+        if (row.validationScore == null) return <span style={{ color: COLORS.textSecondary, fontSize: 12 }}>-</span>;
+        const score = row.validationScore;
+        const color = score >= 80 ? COLORS.success : score >= 50 ? '#F57C00' : COLORS.error;
+        const label = score >= 80 ? 'Complete' : score >= 50 ? 'Review' : 'Failed';
+        return (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <div style={{
+              width: 32, height: 32, borderRadius: '50%',
+              background: color + '18', border: `2px solid ${color}`,
+              display: 'flex', alignItems: 'center', justifyContent: 'center',
+              fontSize: 11, fontWeight: 700, color,
+            }}>
+              {score}
+            </div>
+            <span style={{ fontSize: 11, color, fontWeight: 600 }}>{label}</span>
+          </div>
+        );
+      },
+    },
+    {
       label: 'Invoice #',
       key: 'invoiceNumber',
       render: (row) => row.invoiceNumber || '-',
@@ -192,7 +229,7 @@ export default function InvoiceHistoryScreen() {
               View
             </button>
           )}
-          {row.status === 'failed' && (
+          {(row.status === 'failed' || row.status === 'needs_review') && (
             <button
               onClick={(e) => { e.stopPropagation(); handleReprocess(row.id); }}
               disabled={reprocessingId === row.id}
@@ -256,6 +293,13 @@ export default function InvoiceHistoryScreen() {
             color={COLORS.success}
           />
           <StatCard
+            title="Needs Review"
+            value={stats.needsReviewCount || 0}
+            icon="close"
+            color="#F57C00"
+            subtitle={stats.needsReviewCount > 0 ? 'Incomplete scan data' : ''}
+          />
+          <StatCard
             title="Failed"
             value={stats.failedCount}
             icon="close"
@@ -286,6 +330,7 @@ export default function InvoiceHistoryScreen() {
             >
               <option value="all">All Statuses</option>
               <option value="scanned">Scanned</option>
+              <option value="needs_review">Needs Review</option>
               <option value="failed">Failed</option>
               <option value="skipped">Skipped</option>
             </select>
@@ -454,8 +499,58 @@ export default function InvoiceHistoryScreen() {
                 </div>
               )}
 
+              {/* Validation Report */}
+              {selectedInvoice.validationScore != null && (
+                <div style={{ marginTop: 16 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 10 }}>
+                    <div style={{ fontSize: 14, fontWeight: 700, color: COLORS.textPrimary }}>Scan Quality</div>
+                    <div style={{
+                      padding: '3px 10px', borderRadius: 12, fontSize: 12, fontWeight: 700,
+                      background: (VALIDATION_COLORS[selectedInvoice.validationStatus] || COLORS.textSecondary) + '18',
+                      color: VALIDATION_COLORS[selectedInvoice.validationStatus] || COLORS.textSecondary,
+                    }}>
+                      Score: {selectedInvoice.validationScore}/100
+                    </div>
+                    <div style={{
+                      padding: '3px 10px', borderRadius: 12, fontSize: 12, fontWeight: 600,
+                      background: (VALIDATION_COLORS[selectedInvoice.validationStatus] || COLORS.textSecondary) + '18',
+                      color: VALIDATION_COLORS[selectedInvoice.validationStatus] || COLORS.textSecondary,
+                    }}>
+                      {selectedInvoice.validationStatus === 'complete' ? 'Complete' :
+                       selectedInvoice.validationStatus === 'needs_review' ? 'Needs Review' :
+                       selectedInvoice.validationStatus === 'failed' ? 'Failed' : selectedInvoice.validationStatus}
+                    </div>
+                  </div>
+
+                  {/* Issues */}
+                  {selectedInvoice.validationIssues && selectedInvoice.validationIssues.length > 0 && (
+                    <div style={{ marginBottom: 8 }}>
+                      {selectedInvoice.validationIssues.map((issue, i) => (
+                        <div key={i} style={{
+                          display: 'flex', alignItems: 'center', gap: 8,
+                          padding: '6px 10px', marginBottom: 4, borderRadius: 6,
+                          background: (SEVERITY_COLORS[issue.severity] || '#999') + '10',
+                          border: `1px solid ${(SEVERITY_COLORS[issue.severity] || '#999')}25`,
+                          fontSize: 12,
+                        }}>
+                          <span style={{
+                            padding: '1px 6px', borderRadius: 4, fontSize: 10, fontWeight: 700,
+                            background: (SEVERITY_COLORS[issue.severity] || '#999') + '20',
+                            color: SEVERITY_COLORS[issue.severity] || '#999',
+                            textTransform: 'uppercase',
+                          }}>
+                            {issue.severity}
+                          </span>
+                          <span style={{ color: COLORS.textPrimary }}>{issue.message}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 20 }}>
-                {selectedInvoice.status === 'failed' && (
+                {(selectedInvoice.status === 'failed' || selectedInvoice.status === 'needs_review') && (
                   <Button
                     variant="accent"
                     onClick={() => { handleReprocess(selectedInvoice.id); setSelectedInvoice(null); }}

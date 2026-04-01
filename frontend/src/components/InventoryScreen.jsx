@@ -275,6 +275,9 @@ function ItemCatalogTab() {
   const [recategorizing, setRecategorizing] = useState(false);
   const [deduplicating, setDeduplicating] = useState(false);
   const [dedupResult, setDedupResult] = useState(null);
+  const [dedupPreview, setDedupPreview] = useState(null);
+  const [dedupApproved, setDedupApproved] = useState(new Set());
+  const [dedupApplying, setDedupApplying] = useState(false);
 
   const fetchData = useCallback(async () => {
     setLoading(true);
@@ -341,21 +344,50 @@ function ItemCatalogTab() {
     }
   };
 
-  const handleDeduplicate = async () => {
+  const handleFindDuplicates = async () => {
     setDeduplicating(true);
     setError(null);
     setDedupResult(null);
+    setDedupPreview(null);
+    setDedupApproved(new Set());
     try {
-      const result = await api.post('/items/deduplicate', {});
-      setDedupResult(result);
-      fetchData();
-      if (result.merged === 0) {
+      const preview = await api.get('/items/duplicates');
+      if (preview.duplicateGroups === 0) {
         setDedupResult({ merged: 0, message: 'No duplicates found.' });
+      } else {
+        setDedupPreview(preview);
+        // Select all by default
+        setDedupApproved(new Set(preview.proposals.map(p => p.groupId)));
       }
     } catch (e) {
       setError(e.message);
     } finally {
       setDeduplicating(false);
+    }
+  };
+
+  const toggleDedupGroup = (groupId) => {
+    setDedupApproved(prev => {
+      const next = new Set(prev);
+      if (next.has(groupId)) next.delete(groupId); else next.add(groupId);
+      return next;
+    });
+  };
+
+  const handleApplyMerge = async () => {
+    if (dedupApproved.size === 0) return;
+    setDedupApplying(true);
+    setError(null);
+    try {
+      const result = await api.post('/items/deduplicate', { approvedGroupIds: Array.from(dedupApproved) });
+      setDedupResult(result);
+      setDedupPreview(null);
+      setDedupApproved(new Set());
+      fetchData();
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setDedupApplying(false);
     }
   };
 
@@ -410,11 +442,11 @@ function ItemCatalogTab() {
           </Button>
           <Button
             variant="ghost"
-            onClick={handleDeduplicate}
+            onClick={handleFindDuplicates}
             disabled={deduplicating}
             style={{ fontSize: 13, opacity: deduplicating ? 0.6 : 1 }}
           >
-            {deduplicating ? 'Deduplicating...' : `Deduplicate (${items.length} items)`}
+            {deduplicating ? 'Scanning...' : 'Find Duplicates'}
           </Button>
         </div>
       </div>
@@ -425,24 +457,95 @@ function ItemCatalogTab() {
           background: dedupResult.merged > 0 ? COLORS.success + '15' : COLORS.primary + '10',
           border: `1px solid ${dedupResult.merged > 0 ? COLORS.success : COLORS.primary}40`,
           color: dedupResult.merged > 0 ? COLORS.success : COLORS.textPrimary,
-          padding: '10px 16px',
-          borderRadius: 8,
-          marginBottom: 16,
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          fontSize: 14,
+          padding: '10px 16px', borderRadius: 8, marginBottom: 16,
+          display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 14,
         }}>
           <span>
             {dedupResult.merged > 0
               ? `Merged ${dedupResult.merged} duplicates. ${dedupResult.totalAfter} unique items remaining.`
               : dedupResult.message || 'No duplicates found.'}
           </span>
-          <span
-            onClick={() => setDedupResult(null)}
-            style={{ cursor: 'pointer', fontWeight: 700, marginLeft: 12 }}
-          >X</span>
+          <span onClick={() => setDedupResult(null)} style={{ cursor: 'pointer', fontWeight: 700, marginLeft: 12 }}>X</span>
         </div>
+      )}
+
+      {/* Dedup REVIEW panel — shows proposed merges for approval */}
+      {dedupPreview && dedupPreview.proposals.length > 0 && (
+        <Card style={{ marginBottom: 20, border: `2px solid ${COLORS.warning}40` }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
+            <div>
+              <div style={{ fontSize: 16, fontWeight: 700, color: COLORS.warning }}>Review Duplicate Groups</div>
+              <div style={{ fontSize: 13, color: COLORS.textSecondary }}>
+                Found {dedupPreview.duplicateGroups} groups with {dedupPreview.totalDuplicates} duplicates. Check the ones you want to merge.
+              </div>
+            </div>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <Button
+                variant="ghost"
+                onClick={() => { setDedupPreview(null); setDedupApproved(new Set()); }}
+                style={{ fontSize: 13 }}
+              >Cancel</Button>
+              <Button
+                onClick={handleApplyMerge}
+                disabled={dedupApplying || dedupApproved.size === 0}
+                style={{ fontSize: 13 }}
+              >
+                {dedupApplying ? 'Merging...' : `Merge ${dedupApproved.size} Selected Groups`}
+              </Button>
+            </div>
+          </div>
+
+          {dedupPreview.proposals.map((p) => (
+            <div key={p.groupId} style={{
+              border: `1px solid ${dedupApproved.has(p.groupId) ? COLORS.primary + '50' : COLORS.border}`,
+              borderRadius: 10, padding: 14, marginBottom: 10,
+              background: dedupApproved.has(p.groupId) ? COLORS.primary + '06' : '#fafafa',
+            }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 10 }}>
+                <input
+                  type="checkbox"
+                  checked={dedupApproved.has(p.groupId)}
+                  onChange={() => toggleDedupGroup(p.groupId)}
+                  style={{ width: 18, height: 18, cursor: 'pointer' }}
+                />
+                <Badge text={p.reason} color={COLORS.primary} />
+                <span style={{ fontSize: 13, color: COLORS.textSecondary }}>
+                  Keep <strong>{p.primary.name}</strong>, merge {p.duplicates.length} duplicate{p.duplicates.length > 1 ? 's' : ''}
+                </span>
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, fontSize: 12 }}>
+                {/* Primary (keep) */}
+                <div style={{ padding: 10, background: COLORS.success + '10', borderRadius: 8, border: `1px solid ${COLORS.success}30` }}>
+                  <div style={{ fontWeight: 700, color: COLORS.success, marginBottom: 4 }}>KEEP (Primary)</div>
+                  <div style={{ fontWeight: 600 }}>{p.primary.name}</div>
+                  {p.primary.description && <div style={{ color: COLORS.textSecondary }}>{p.primary.description}</div>}
+                  <div style={{ marginTop: 4, color: COLORS.textSecondary }}>
+                    {p.primary.brand && <span>Brand: {p.primary.brand} | </span>}
+                    {p.primary.upc && <span>UPC: {p.primary.upc} | </span>}
+                    {p.primary.sku && <span>SKU: {p.primary.sku} | </span>}
+                    {p.primary.category && <span>Cat: {p.primary.category}</span>}
+                  </div>
+                </div>
+
+                {/* Duplicates (will be merged) */}
+                <div style={{ padding: 10, background: COLORS.error + '08', borderRadius: 8, border: `1px solid ${COLORS.error}20` }}>
+                  <div style={{ fontWeight: 700, color: COLORS.error, marginBottom: 4 }}>MERGE INTO PRIMARY ({p.duplicates.length})</div>
+                  {p.duplicates.map((d) => (
+                    <div key={d.id} style={{ marginBottom: 6, paddingBottom: 6, borderBottom: `1px solid ${COLORS.border}` }}>
+                      <div style={{ fontWeight: 600 }}>{d.name} <span style={{ color: COLORS.textSecondary }}>(#{d.id})</span></div>
+                      <div style={{ color: COLORS.textSecondary }}>
+                        {d.brand && <span>Brand: {d.brand} | </span>}
+                        {d.upc && <span>UPC: {d.upc} | </span>}
+                        {d.sku && <span>SKU: {d.sku}</span>}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          ))}
+        </Card>
       )}
 
       {/* Add Item form */}
@@ -911,17 +1014,88 @@ function ScanReceiptTab() {
 
       {/* Scan result preview */}
       {scanResult && !loading && (
-        <Card style={{ border: `2px solid ${COLORS.success}40` }}>
-          <div style={{ fontSize: 18, fontWeight: 700, marginBottom: 16, color: COLORS.primary }}>
-            Scan Results
+        <Card style={{ border: `2px solid ${scanResult.validation?.status === 'failed' ? COLORS.error : scanResult.validation?.status === 'needs_review' ? '#F57C00' : COLORS.success}40` }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
+            <div style={{ fontSize: 18, fontWeight: 700, color: COLORS.primary }}>
+              Scan Results
+            </div>
+            {scanResult.validation && (
+              <div style={{
+                display: 'flex', alignItems: 'center', gap: 8,
+              }}>
+                <div style={{
+                  width: 36, height: 36, borderRadius: '50%',
+                  background: (scanResult.validation.score >= 80 ? COLORS.success : scanResult.validation.score >= 50 ? '#F57C00' : COLORS.error) + '18',
+                  border: `2px solid ${scanResult.validation.score >= 80 ? COLORS.success : scanResult.validation.score >= 50 ? '#F57C00' : COLORS.error}`,
+                  display: 'flex', alignItems: 'center', justifyContent: 'center',
+                  fontSize: 13, fontWeight: 700,
+                  color: scanResult.validation.score >= 80 ? COLORS.success : scanResult.validation.score >= 50 ? '#F57C00' : COLORS.error,
+                }}>
+                  {scanResult.validation.score}
+                </div>
+                <span style={{
+                  fontSize: 12, fontWeight: 600,
+                  color: scanResult.validation.score >= 80 ? COLORS.success : scanResult.validation.score >= 50 ? '#F57C00' : COLORS.error,
+                }}>
+                  {scanResult.validation.status === 'complete' ? 'Complete' :
+                   scanResult.validation.status === 'needs_review' ? 'Needs Review' : 'Failed'}
+                </span>
+              </div>
+            )}
           </div>
+
+          {/* Needs review banner */}
+          {scanResult.validation?.status === 'needs_review' && (
+            <div style={{
+              background: '#FFF3E0', border: '1px solid #FFB74D', borderRadius: 8,
+              padding: '10px 14px', marginBottom: 16, fontSize: 13, color: '#E65100',
+              fontWeight: 500,
+            }}>
+              Some data may be incomplete. Please review before saving.
+            </div>
+          )}
+
+          {/* Validation failed banner */}
+          {scanResult.validation?.status === 'failed' && (
+            <div style={{
+              background: COLORS.error + '10', border: `1px solid ${COLORS.error}40`, borderRadius: 8,
+              padding: '10px 14px', marginBottom: 16, fontSize: 13, color: COLORS.error,
+              fontWeight: 500,
+            }}>
+              Scan quality is poor. Data may be unreliable. Please review carefully before saving.
+            </div>
+          )}
+
+          {/* Validation issues */}
+          {scanResult.validation?.issues?.length > 0 && (
+            <div style={{ marginBottom: 16 }}>
+              {scanResult.validation.issues.map((issue, i) => (
+                <div key={i} style={{
+                  display: 'flex', alignItems: 'center', gap: 8,
+                  padding: '5px 10px', marginBottom: 3, borderRadius: 6,
+                  background: (issue.severity === 'critical' ? COLORS.error : issue.severity === 'important' ? '#F57C00' : '#FFA726') + '10',
+                  fontSize: 12,
+                }}>
+                  <span style={{
+                    padding: '1px 5px', borderRadius: 3, fontSize: 10, fontWeight: 700,
+                    background: (issue.severity === 'critical' ? COLORS.error : issue.severity === 'important' ? '#F57C00' : '#FFA726') + '20',
+                    color: issue.severity === 'critical' ? COLORS.error : issue.severity === 'important' ? '#F57C00' : '#FFA726',
+                    textTransform: 'uppercase',
+                  }}>
+                    {issue.severity}
+                  </span>
+                  <span style={{ color: COLORS.textPrimary }}>{issue.message}</span>
+                </div>
+              ))}
+            </div>
+          )}
 
           {/* Vendor & date */}
           <div style={{ display: 'flex', gap: 24, marginBottom: 16, flexWrap: 'wrap', fontSize: 14 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <strong>Vendor:</strong>
-              <span>{scanResult.vendorName || 'Unknown'}</span>
-              {scanResult.isNewVendor && <Badge text="NEW" color={COLORS.accent} />}
+              <span>{scanResult.vendorName || scanResult.vendor?.name || 'Unknown'}</span>
+              {(scanResult.isNewVendor || scanResult.vendor?.isNew) && <Badge text="NEW" color={COLORS.accent} />}
             </div>
             <div><strong>Date:</strong> {fmtDate(scanResult.date)}</div>
             {scanResult.paymentMethod && <div><strong>Payment:</strong> {scanResult.paymentMethod}</div>}
@@ -1351,14 +1525,29 @@ function GoogleDriveTab() {
                   <div style={{ fontSize: 15, fontWeight: 700, color: COLORS.textPrimary, marginBottom: 4 }}>
                     {result.fileName}
                   </div>
-                  {result.success ? (
-                    <Badge text="Scanned" color={COLORS.success} />
-                  ) : (
-                    <Badge text="Failed" color={COLORS.error} />
-                  )}
-                  {result.saved && (
-                    <Badge text="Saved" color={COLORS.primary} />
-                  )}
+                  <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+                    {result.success ? (
+                      <Badge text="Scanned" color={COLORS.success} />
+                    ) : (
+                      <Badge text="Failed" color={COLORS.error} />
+                    )}
+                    {result.saved && (
+                      <Badge text="Saved" color={COLORS.primary} />
+                    )}
+                    {result.success && result.data?.validation && (() => {
+                      const v = result.data.validation;
+                      const color = v.score >= 80 ? COLORS.success : v.score >= 50 ? '#F57C00' : COLORS.error;
+                      const label = v.status === 'complete' ? 'Complete' : v.status === 'needs_review' ? 'Review' : 'Failed';
+                      return (
+                        <span style={{
+                          padding: '2px 8px', borderRadius: 10, fontSize: 11, fontWeight: 700,
+                          background: color + '18', color, border: `1px solid ${color}40`,
+                        }}>
+                          Quality: {v.score} - {label}
+                        </span>
+                      );
+                    })()}
+                  </div>
                 </div>
                 {result.success && !result.saved && (
                   <Button
@@ -1380,6 +1569,52 @@ function GoogleDriveTab() {
 
               {result.success && result.data && (
                 <div>
+                  {/* Needs review banner */}
+                  {result.data.validation?.status === 'needs_review' && (
+                    <div style={{
+                      background: '#FFF3E0', border: '1px solid #FFB74D', borderRadius: 8,
+                      padding: '8px 12px', marginBottom: 10, fontSize: 12, color: '#E65100',
+                      fontWeight: 500,
+                    }}>
+                      Some data may be incomplete. Please review before saving.
+                    </div>
+                  )}
+
+                  {/* Validation failed banner */}
+                  {result.data.validation?.status === 'failed' && (
+                    <div style={{
+                      background: COLORS.error + '10', border: `1px solid ${COLORS.error}40`, borderRadius: 8,
+                      padding: '8px 12px', marginBottom: 10, fontSize: 12, color: COLORS.error,
+                      fontWeight: 500,
+                    }}>
+                      Scan quality is poor. Data may be unreliable.
+                    </div>
+                  )}
+
+                  {/* Validation issues */}
+                  {result.data.validation?.issues?.length > 0 && (
+                    <div style={{ marginBottom: 10 }}>
+                      {result.data.validation.issues.map((issue, i) => (
+                        <div key={i} style={{
+                          display: 'flex', alignItems: 'center', gap: 6,
+                          padding: '4px 8px', marginBottom: 2, borderRadius: 4,
+                          background: (issue.severity === 'critical' ? COLORS.error : issue.severity === 'important' ? '#F57C00' : '#FFA726') + '10',
+                          fontSize: 11,
+                        }}>
+                          <span style={{
+                            padding: '0 4px', borderRadius: 3, fontSize: 9, fontWeight: 700,
+                            background: (issue.severity === 'critical' ? COLORS.error : issue.severity === 'important' ? '#F57C00' : '#FFA726') + '20',
+                            color: issue.severity === 'critical' ? COLORS.error : issue.severity === 'important' ? '#F57C00' : '#FFA726',
+                            textTransform: 'uppercase',
+                          }}>
+                            {issue.severity}
+                          </span>
+                          <span style={{ color: COLORS.textPrimary }}>{issue.message}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
                   {/* Vendor & date */}
                   <div style={{ display: 'flex', gap: 20, marginBottom: 12, flexWrap: 'wrap', fontSize: 13 }}>
                     <div>
