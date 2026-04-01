@@ -23,6 +23,7 @@ const analyticsRouter = require('./routes/analytics');
 const receiptsRouter = require('./routes/receipts');
 const settingsRouter = require('./routes/settings');
 const gdriveRouter = require('./routes/gdrive');
+const { startSweepScheduler } = require('./jobs/sweepScheduler');
 
 const app = express();
 const PORT = process.env.PORT || 3001;
@@ -89,6 +90,11 @@ async function start() {
     // Start listening
     app.listen(PORT, '0.0.0.0', () => {
       console.log(`QualPay backend running on port ${PORT}`);
+
+      // Start the Google Drive auto-sweep scheduler
+      startSweepScheduler().catch((err) => {
+        console.error('Failed to start sweep scheduler:', err.message);
+      });
     });
   } catch (error) {
     console.error('Failed to start server:', error);

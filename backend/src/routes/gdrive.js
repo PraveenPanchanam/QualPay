@@ -4,6 +4,9 @@ const fs = require('fs');
 const path = require('path');
 const { getGoogleApiKey } = require('../utils/getApiKey');
 const { scanReceiptImage } = require('../utils/scanReceipt');
+const { deduplicateItems } = require('../utils/deduplicateItems');
+const { Purchase, PurchaseItem, ItemCatalog, TenantSetting, ScannedFile } = require('../models');
+const { Op } = require('sequelize');
 
 // Detect media type from buffer or filename
 function detectMediaType(buffer, filename) {
@@ -73,12 +76,29 @@ async function listFolderFiles(folderId, apiKey) {
  * Helper: fetch a file from Google Drive and scan it
  */
 async function fetchAndScanFile(fileId, fileName, apiKey) {
-  // Fetch file content
-  const fileUrl = `https://www.googleapis.com/drive/v3/files/${fileId}?alt=media&key=${apiKey}`;
-  const response = await fetch(fileUrl);
+  // Try multiple download methods
+  // Method 1: Direct API download (works for truly public files)
+  let response = await fetch(`https://www.googleapis.com/drive/v3/files/${fileId}?alt=media&key=${apiKey}`);
+
+  // Method 2: If 403, try the export/download URL (works for shared-via-link files)
+  if (response.status === 403 || response.status === 404) {
+    response = await fetch(`https://drive.google.com/uc?export=download&id=${fileId}`, { redirect: 'follow' });
+
+    // Handle Google's virus scan confirmation page for large files
+    if (response.ok && response.headers.get('content-type')?.includes('text/html')) {
+      const html = await response.text();
+      const confirmMatch = html.match(/confirm=([a-zA-Z0-9_-]+)/);
+      if (confirmMatch) {
+        response = await fetch(`https://drive.google.com/uc?export=download&confirm=${confirmMatch[1]}&id=${fileId}`, { redirect: 'follow' });
+      } else {
+        // Try the direct download with a cookie workaround
+        response = await fetch(`https://drive.google.com/uc?export=download&id=${fileId}&confirm=t`, { redirect: 'follow' });
+      }
+    }
+  }
 
   if (!response.ok) {
-    throw new Error(`Failed to download file "${fileName}": ${response.status} ${response.statusText}`);
+    throw new Error(`Failed to download file "${fileName}": ${response.status} ${response.statusText}. Make sure the file is shared with "Anyone with the link".`);
   }
 
   const arrayBuffer = await response.arrayBuffer();
@@ -98,6 +118,204 @@ async function fetchAndScanFile(fileId, fileName, apiKey) {
 
   // Scan with Claude Vision
   const result = await scanReceiptImage(base64Data, mediaType, receiptImageUrl);
+  return result;
+}
+
+/**
+ * Helper: save a scan result as a Purchase with PurchaseItems
+ */
+async function savePurchaseFromScan(scanResult, tenantId = 1) {
+  const purchase = await Purchase.create({
+    tenantId,
+    vendorId: scanResult.vendor?.id || null,
+    date: scanResult.date || new Date().toISOString().split('T')[0],
+    receiptImageUrl: scanResult.receiptImageUrl || null,
+    receiptSource: 'gdrive',
+    subtotal: scanResult.subtotal || null,
+    tax: scanResult.tax || null,
+    total: scanResult.total || null,
+    paymentMethod: scanResult.paymentMethod || null,
+    notes: 'Auto-imported via Google Drive sweep',
+  });
+
+  if (scanResult.items && scanResult.items.length > 0) {
+    const purchaseItems = scanResult.items.map((item) => ({
+      purchaseId: purchase.id,
+      itemId: item.catalogItem?.id || null,
+      quantity: item.quantity,
+      unit: item.unit,
+      unitPrice: item.unitPrice,
+      totalPrice: item.totalPrice,
+      rawName: item.name || null,
+      rawDescription: item.description || null,
+      upc: item.upc || null,
+      sku: item.sku || null,
+      brand: item.brand || null,
+      size: item.size || null,
+    }));
+    const createdPurchaseItems = await PurchaseItem.bulkCreate(purchaseItems);
+
+    // Update catalog cost tracking for each item
+    for (const item of createdPurchaseItems) {
+      if (!item.itemId) continue;
+      const catalogItem = await ItemCatalog.findByPk(item.itemId);
+      if (!catalogItem) continue;
+
+      const allPrices = await PurchaseItem.findAll({
+        where: { itemId: item.itemId, unitPrice: { [Op.not]: null } },
+        attributes: ['unitPrice'],
+      });
+      const prices = allPrices.map((p) => Number(p.unitPrice)).filter((p) => p > 0);
+
+      const updates = {
+        lastPurchasePrice: Number(item.unitPrice) || null,
+        lastPurchaseDate: purchase.date,
+        lastVendorId: purchase.vendorId,
+        totalPurchaseCount: prices.length,
+      };
+      if (prices.length > 0) {
+        updates.avgPurchasePrice = Math.round((prices.reduce((s, p) => s + p, 0) / prices.length) * 100) / 100;
+        updates.minPurchasePrice = Math.min(...prices);
+        updates.maxPurchasePrice = Math.max(...prices);
+      }
+      await catalogItem.update(updates);
+    }
+  }
+
+  return purchase;
+}
+
+/**
+ * Core auto-sweep logic — reusable from both the API endpoint and the scheduler.
+ */
+async function runAutoSweep(tenantId = 1) {
+  const apiKey = await getGoogleApiKey(tenantId);
+  if (!apiKey) {
+    throw new Error('Google Drive API key not configured.');
+  }
+
+  // Read configured folders
+  const foldersSetting = await TenantSetting.findOne({
+    where: { tenantId, key: 'gdrive_folders' },
+  });
+  if (!foldersSetting || !foldersSetting.value) {
+    return { foldersChecked: 0, newFilesFound: 0, scanned: 0, saved: 0, failed: 0, dedupMerged: 0 };
+  }
+
+  let folders;
+  try {
+    folders = JSON.parse(foldersSetting.value);
+  } catch {
+    throw new Error('Invalid gdrive_folders setting format.');
+  }
+
+  if (!Array.isArray(folders) || folders.length === 0) {
+    return { foldersChecked: 0, newFilesFound: 0, scanned: 0, saved: 0, failed: 0, dedupMerged: 0 };
+  }
+
+  let totalNewFiles = 0;
+  let totalScanned = 0;
+  let totalSaved = 0;
+  let totalFailed = 0;
+
+  for (const folder of folders) {
+    try {
+      // List files in the folder
+      const files = await listFolderFiles(folder.folderId, apiKey);
+
+      if (files.length === 0) continue;
+
+      // Get already-scanned file IDs for this folder
+      const fileIds = files.map((f) => f.id);
+      const alreadyScanned = await ScannedFile.findAll({
+        where: {
+          tenantId,
+          source: 'gdrive',
+          sourceFileId: fileIds,
+        },
+        attributes: ['sourceFileId'],
+      });
+      const scannedSet = new Set(alreadyScanned.map((s) => s.sourceFileId));
+
+      // Filter to only new files
+      const newFiles = files.filter((f) => !scannedSet.has(f.id));
+      totalNewFiles += newFiles.length;
+
+      // Scan and save each new file
+      for (const file of newFiles) {
+        try {
+          const scanResult = await fetchAndScanFile(file.id, file.name, apiKey);
+          const purchase = await savePurchaseFromScan(scanResult, tenantId);
+
+          // Record scanned file
+          await ScannedFile.create({
+            tenantId,
+            source: 'gdrive',
+            sourceFileId: file.id,
+            fileName: file.name,
+            fileType: file.mimeType,
+            status: 'scanned',
+            purchaseId: purchase.id,
+            scannedAt: new Date(),
+          });
+
+          totalScanned++;
+          totalSaved++;
+        } catch (err) {
+          console.error(`[Auto-Sweep] Failed to scan file "${file.name}":`, err.message);
+
+          // Record failed scan
+          await ScannedFile.create({
+            tenantId,
+            source: 'gdrive',
+            sourceFileId: file.id,
+            fileName: file.name,
+            fileType: file.mimeType,
+            status: 'failed',
+            errorMessage: err.message,
+            scannedAt: new Date(),
+          }).catch((dbErr) => {
+            console.error('[Auto-Sweep] Failed to record failed scan:', dbErr.message);
+          });
+
+          totalFailed++;
+        }
+      }
+    } catch (err) {
+      console.error(`[Auto-Sweep] Error processing folder "${folder.name || folder.folderId}":`, err.message);
+    }
+  }
+
+  // Run deduplication after all files are processed
+  let dedupMerged = 0;
+  if (totalSaved > 0) {
+    try {
+      const dedupResult = await deduplicateItems(tenantId);
+      dedupMerged = dedupResult.merged || 0;
+    } catch (err) {
+      console.error('[Auto-Sweep] Deduplication error:', err.message);
+    }
+  }
+
+  const result = {
+    foldersChecked: folders.length,
+    newFilesFound: totalNewFiles,
+    scanned: totalScanned,
+    saved: totalSaved,
+    failed: totalFailed,
+    dedupMerged,
+    timestamp: new Date().toISOString(),
+  };
+
+  // Store last sweep result in settings
+  await TenantSetting.findOrCreate({
+    where: { tenantId, key: 'last_sweep_result' },
+    defaults: { value: JSON.stringify(result), isSensitive: false },
+  }).then(([setting]) => {
+    setting.value = JSON.stringify(result);
+    return setting.save();
+  });
+
   return result;
 }
 
@@ -138,9 +356,50 @@ router.post('/scan-file', async (req, res) => {
     }
 
     const result = await fetchAndScanFile(fileId, fileName || 'receipt', apiKey);
+
+    // Record successful scan
+    try {
+      await ScannedFile.create({
+        tenantId: 1,
+        source: 'gdrive',
+        sourceFileId: fileId,
+        fileName: fileName || 'receipt',
+        fileType: null,
+        status: 'scanned',
+        scannedAt: new Date(),
+      });
+    } catch (dbErr) {
+      // Ignore duplicate constraint errors (file already tracked)
+      if (!dbErr.name?.includes('SequelizeUniqueConstraint')) {
+        console.error('Failed to record scanned file:', dbErr.message);
+      }
+    }
+
     res.json(result);
   } catch (error) {
     console.error('Error scanning Google Drive file:', error);
+
+    // Record failed scan
+    const { fileId, fileName } = req.body;
+    if (fileId) {
+      try {
+        await ScannedFile.create({
+          tenantId: 1,
+          source: 'gdrive',
+          sourceFileId: fileId,
+          fileName: fileName || 'receipt',
+          fileType: null,
+          status: 'failed',
+          errorMessage: error.message,
+          scannedAt: new Date(),
+        });
+      } catch (dbErr) {
+        if (!dbErr.name?.includes('SequelizeUniqueConstraint')) {
+          console.error('Failed to record failed scan:', dbErr.message);
+        }
+      }
+    }
+
     if (error.statusCode === 422) {
       return res.status(422).json({
         error: error.message,
@@ -196,4 +455,98 @@ router.post('/scan-folder', async (req, res) => {
   }
 });
 
+// POST /api/gdrive/auto-sweep — auto-sweep all configured folders for new files
+router.post('/auto-sweep', async (req, res) => {
+  try {
+    const result = await runAutoSweep(1);
+    res.json(result);
+  } catch (error) {
+    console.error('Error running auto-sweep:', error);
+    res.status(500).json({ error: error.message || 'Auto-sweep failed' });
+  }
+});
+
+// GET /api/gdrive/sweep-status — check last sweep status
+router.get('/sweep-status', async (req, res) => {
+  try {
+    const tenantId = 1;
+
+    // Get last sweep result
+    const lastResult = await TenantSetting.findOne({
+      where: { tenantId, key: 'last_sweep_result' },
+    });
+
+    // Get total scanned files count
+    const totalScanned = await ScannedFile.count({
+      where: { tenantId, source: 'gdrive', status: 'scanned' },
+    });
+
+    // Get total failed files count
+    const totalFailed = await ScannedFile.count({
+      where: { tenantId, source: 'gdrive', status: 'failed' },
+    });
+
+    // Get count of configured folders
+    const foldersSetting = await TenantSetting.findOne({
+      where: { tenantId, key: 'gdrive_folders' },
+    });
+    let folderCount = 0;
+    if (foldersSetting?.value) {
+      try {
+        const folders = JSON.parse(foldersSetting.value);
+        folderCount = Array.isArray(folders) ? folders.length : 0;
+      } catch {}
+    }
+
+    // Check pending new files (files in configured folders not yet scanned)
+    let pendingNew = 0;
+    if (foldersSetting?.value) {
+      try {
+        const apiKey = await getGoogleApiKey(tenantId);
+        if (apiKey) {
+          const folders = JSON.parse(foldersSetting.value);
+          for (const folder of folders) {
+            try {
+              const files = await listFolderFiles(folder.folderId, apiKey);
+              const fileIds = files.map((f) => f.id);
+              if (fileIds.length > 0) {
+                const alreadyScanned = await ScannedFile.count({
+                  where: {
+                    tenantId,
+                    source: 'gdrive',
+                    sourceFileId: fileIds,
+                  },
+                });
+                pendingNew += fileIds.length - alreadyScanned;
+              }
+            } catch {
+              // Skip folders that fail to list
+            }
+          }
+        }
+      } catch {}
+    }
+
+    let lastSweep = null;
+    if (lastResult?.value) {
+      try {
+        lastSweep = JSON.parse(lastResult.value);
+      } catch {}
+    }
+
+    res.json({
+      lastSweep,
+      totalScannedFiles: totalScanned,
+      totalFailedFiles: totalFailed,
+      configuredFolders: folderCount,
+      pendingNewFiles: pendingNew,
+    });
+  } catch (error) {
+    console.error('Error fetching sweep status:', error);
+    res.status(500).json({ error: error.message || 'Failed to fetch sweep status' });
+  }
+});
+
+// Export runAutoSweep for use by the scheduler
 module.exports = router;
+module.exports.runAutoSweep = runAutoSweep;
