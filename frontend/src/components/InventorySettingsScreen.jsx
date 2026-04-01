@@ -122,6 +122,17 @@ const InventorySettingsScreen = () => {
   const [autoCreateItems, setAutoCreateItems] = useState(true);
   const [loading, setLoading] = useState(true);
 
+  // Google Drive Auto-Sweep state
+  const [gdriveFolders, setGdriveFolders] = useState([]); // [{folderId, name, addedAt}]
+  const [newFolderUrl, setNewFolderUrl] = useState("");
+  const [addingFolder, setAddingFolder] = useState(false);
+  const [addFolderResult, setAddFolderResult] = useState(null);
+  const [autoSweepEnabled, setAutoSweepEnabled] = useState(false);
+  const [sweepInterval, setSweepInterval] = useState("1h");
+  const [sweeping, setSweeping] = useState(false);
+  const [sweepResult, setSweepResult] = useState(null);
+  const [sweepStatus, setSweepStatus] = useState(null);
+
   /* Clear status messages after 5 seconds */
   const autoClear = useCallback((setter) => {
     const timer = setTimeout(() => setter(null), 5000);
@@ -143,6 +154,17 @@ const InventorySettingsScreen = () => {
   useEffect(() => {
     if (googleSaveResult) return autoClear(setGoogleSaveResult);
   }, [googleSaveResult, autoClear]);
+
+  useEffect(() => {
+    if (addFolderResult) return autoClear(setAddFolderResult);
+  }, [addFolderResult, autoClear]);
+
+  useEffect(() => {
+    if (sweepResult) {
+      const timer = setTimeout(() => setSweepResult(null), 10000);
+      return () => clearTimeout(timer);
+    }
+  }, [sweepResult]);
 
   /* Load existing settings */
   useEffect(() => {
@@ -168,11 +190,28 @@ const InventorySettingsScreen = () => {
         if (map.auto_create_items !== undefined) {
           setAutoCreateItems(map.auto_create_items === "true");
         }
+        if (map.gdrive_folders) {
+          try {
+            setGdriveFolders(JSON.parse(map.gdrive_folders));
+          } catch {}
+        }
+        if (map.gdrive_auto_sweep !== undefined) {
+          setAutoSweepEnabled(map.gdrive_auto_sweep === "true");
+        }
+        if (map.gdrive_sweep_interval) {
+          setSweepInterval(map.gdrive_sweep_interval);
+        }
       } catch (err) {
         console.error("Failed to load settings:", err);
       } finally {
         setLoading(false);
       }
+
+      // Load sweep status
+      try {
+        const status = await api.get("/gdrive/sweep-status");
+        setSweepStatus(status);
+      } catch {}
     })();
   }, []);
 
@@ -264,6 +303,111 @@ const InventorySettingsScreen = () => {
     } catch (err) {
       console.error(`Failed to save ${key}:`, err);
       setter(!value); // revert on failure
+    }
+  };
+
+  /* Extract folder ID from Google Drive URL */
+  const extractFolderId = (url) => {
+    if (!url) return null;
+    // Match: https://drive.google.com/drive/folders/FOLDER_ID or bare folder ID
+    const match = url.match(/\/folders\/([a-zA-Z0-9_-]+)/);
+    if (match) return match[1];
+    // Try bare ID (no URL)
+    if (/^[a-zA-Z0-9_-]{10,}$/.test(url.trim())) return url.trim();
+    return null;
+  };
+
+  /* Save folders to settings */
+  const saveFolders = async (folders) => {
+    try {
+      await api.put("/settings/gdrive_folders", {
+        value: JSON.stringify(folders),
+        isSensitive: false,
+      });
+    } catch (err) {
+      console.error("Failed to save folders:", err);
+    }
+  };
+
+  /* Add a new folder */
+  const handleAddFolder = async () => {
+    const folderId = extractFolderId(newFolderUrl);
+    if (!folderId) {
+      setAddFolderResult({ ok: false, msg: "Invalid Google Drive folder URL or ID." });
+      return;
+    }
+    if (gdriveFolders.some((f) => f.folderId === folderId)) {
+      setAddFolderResult({ ok: false, msg: "This folder is already added." });
+      return;
+    }
+    setAddingFolder(true);
+    setAddFolderResult(null);
+    try {
+      // Verify the folder is accessible
+      const res = await api.get(`/gdrive/folder/${folderId}`);
+      const folderName = `Folder (${res.files?.length || 0} files)`;
+      const updated = [...gdriveFolders, { folderId, name: folderName, addedAt: new Date().toISOString().split("T")[0] }];
+      setGdriveFolders(updated);
+      await saveFolders(updated);
+      setNewFolderUrl("");
+      setAddFolderResult({ ok: true, msg: `Folder verified and added (${res.files?.length || 0} files found).` });
+    } catch (err) {
+      setAddFolderResult({ ok: false, msg: err.message || "Failed to verify folder. Check the URL and sharing settings." });
+    } finally {
+      setAddingFolder(false);
+    }
+  };
+
+  /* Remove a folder */
+  const handleRemoveFolder = async (folderId) => {
+    const updated = gdriveFolders.filter((f) => f.folderId !== folderId);
+    setGdriveFolders(updated);
+    await saveFolders(updated);
+  };
+
+  /* Toggle auto-sweep */
+  const handleAutoSweepToggle = async (val) => {
+    setAutoSweepEnabled(val);
+    try {
+      await api.put("/settings/gdrive_auto_sweep", {
+        value: String(val),
+        isSensitive: false,
+      });
+    } catch (err) {
+      console.error("Failed to save auto-sweep setting:", err);
+      setAutoSweepEnabled(!val);
+    }
+  };
+
+  /* Change sweep interval */
+  const handleIntervalChange = async (val) => {
+    setSweepInterval(val);
+    try {
+      await api.put("/settings/gdrive_sweep_interval", {
+        value: val,
+        isSensitive: false,
+      });
+    } catch (err) {
+      console.error("Failed to save interval:", err);
+    }
+  };
+
+  /* Run sweep now */
+  const handleRunSweep = async () => {
+    setSweeping(true);
+    setSweepResult(null);
+    try {
+      const result = await api.post("/gdrive/auto-sweep", {});
+      setSweepResult({ ok: true, data: result });
+      // Refresh status
+      try {
+        const status = await api.get("/gdrive/sweep-status");
+        setSweepStatus(status);
+      } catch {}
+    } catch (err) {
+      setSweepResult({ ok: false, msg: err.message || "Sweep failed." });
+    } finally {
+      setSweeping(false);
     }
   };
 
@@ -581,6 +725,264 @@ const InventorySettingsScreen = () => {
               checked={autoCreateItems}
               onChange={(val) => handleToggle("auto_create_items", val, setAutoCreateItems)}
             />
+          </div>
+        </Card>
+
+        {/* ── Google Drive Auto-Sweep Card ── */}
+        <Card style={{ gridColumn: "1 / -1" }}>
+          <div style={sectionTitleStyle}>Google Drive Auto-Sweep</div>
+          <div style={sectionSubtitleStyle}>
+            Automatically scan new receipts from linked Google Drive folders
+          </div>
+
+          {/* Linked Folders */}
+          <div style={{ marginBottom: 20 }}>
+            <div style={{ fontWeight: 600, fontSize: 14, color: COLORS.textPrimary, marginBottom: 10 }}>
+              Linked Folders
+            </div>
+            {gdriveFolders.length === 0 ? (
+              <div style={{ fontSize: 13, color: COLORS.textSecondary, padding: "12px 0" }}>
+                No folders linked yet. Add a Google Drive folder URL below to get started.
+              </div>
+            ) : (
+              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                {gdriveFolders.map((folder) => (
+                  <div
+                    key={folder.folderId}
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      padding: "10px 14px",
+                      background: "#f8f9fb",
+                      borderRadius: 8,
+                      border: `1px solid ${COLORS.border}`,
+                    }}
+                  >
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div style={{ fontWeight: 600, fontSize: 13, color: COLORS.textPrimary }}>
+                        {folder.name || "Unnamed Folder"}
+                      </div>
+                      <div style={{ fontSize: 11, color: COLORS.textSecondary, marginTop: 2, fontFamily: "monospace" }}>
+                        {folder.folderId}
+                      </div>
+                      <div style={{ fontSize: 11, color: COLORS.textSecondary, marginTop: 2 }}>
+                        Added: {folder.addedAt || "unknown"}
+                      </div>
+                    </div>
+                    <button
+                      onClick={() => handleRemoveFolder(folder.folderId)}
+                      style={{
+                        background: "transparent",
+                        border: `1px solid ${COLORS.error}`,
+                        color: COLORS.error,
+                        padding: "4px 12px",
+                        borderRadius: 6,
+                        fontSize: 12,
+                        fontWeight: 600,
+                        cursor: "pointer",
+                        marginLeft: 12,
+                        flexShrink: 0,
+                      }}
+                      onMouseEnter={(e) => (e.target.style.opacity = 0.7)}
+                      onMouseLeave={(e) => (e.target.style.opacity = 1)}
+                    >
+                      Remove
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Add Folder */}
+          <div style={{ marginBottom: 20, paddingBottom: 20, borderBottom: `1px solid ${COLORS.border}` }}>
+            <div style={{ fontWeight: 600, fontSize: 14, color: COLORS.textPrimary, marginBottom: 8 }}>
+              Add Folder
+            </div>
+            <div style={{ display: "flex", gap: 10, alignItems: "flex-start" }}>
+              <div style={{ flex: 1 }}>
+                <input
+                  type="text"
+                  value={newFolderUrl}
+                  onChange={(e) => setNewFolderUrl(e.target.value)}
+                  placeholder="Paste Google Drive folder URL or ID..."
+                  style={{
+                    ...inputStyle,
+                    paddingLeft: 12,
+                  }}
+                />
+                <div style={{ fontSize: 11, color: COLORS.textSecondary, marginTop: 4 }}>
+                  Example: https://drive.google.com/drive/folders/1dwMJelOgcjJGzC...
+                </div>
+              </div>
+              <button
+                onClick={handleAddFolder}
+                disabled={addingFolder || !newFolderUrl.trim()}
+                style={{
+                  ...btnBase,
+                  background: COLORS.primary,
+                  color: "#fff",
+                  border: "none",
+                  opacity: addingFolder || !newFolderUrl.trim() ? 0.6 : 1,
+                  whiteSpace: "nowrap",
+                  marginTop: 0,
+                }}
+                onMouseEnter={(e) => { if (!addingFolder && newFolderUrl.trim()) e.target.style.opacity = 0.85; }}
+                onMouseLeave={(e) => { e.target.style.opacity = addingFolder || !newFolderUrl.trim() ? 0.6 : 1; }}
+              >
+                {addingFolder && <Spinner />}
+                Verify & Add
+              </button>
+            </div>
+            {addFolderResult && (
+              <div
+                style={{
+                  fontSize: 13,
+                  fontWeight: 500,
+                  color: addFolderResult.ok ? "#2E7D32" : COLORS.error,
+                  marginTop: 8,
+                }}
+              >
+                {addFolderResult.msg}
+              </div>
+            )}
+          </div>
+
+          {/* Auto-Sweep Controls */}
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16, marginBottom: 20 }}>
+            {/* Auto-Sweep toggle */}
+            <div
+              style={{
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                padding: "14px 16px",
+                background: "#f8f9fb",
+                borderRadius: 8,
+                border: `1px solid ${COLORS.border}`,
+              }}
+            >
+              <div>
+                <div style={{ fontWeight: 600, fontSize: 14, color: COLORS.textPrimary }}>
+                  Auto-Sweep
+                </div>
+                <div style={{ fontSize: 12, color: COLORS.textSecondary, marginTop: 2 }}>
+                  Periodically check for new receipts
+                </div>
+              </div>
+              <Toggle checked={autoSweepEnabled} onChange={handleAutoSweepToggle} />
+            </div>
+
+            {/* Sweep Interval */}
+            <div
+              style={{
+                padding: "14px 16px",
+                background: "#f8f9fb",
+                borderRadius: 8,
+                border: `1px solid ${COLORS.border}`,
+              }}
+            >
+              <div style={{ fontWeight: 600, fontSize: 14, color: COLORS.textPrimary, marginBottom: 8 }}>
+                Sweep Interval
+              </div>
+              <select
+                value={sweepInterval}
+                onChange={(e) => handleIntervalChange(e.target.value)}
+                style={{
+                  width: "100%",
+                  padding: "8px 12px",
+                  border: `1.5px solid ${COLORS.border}`,
+                  borderRadius: 8,
+                  fontSize: 14,
+                  fontFamily: "inherit",
+                  background: "#fff",
+                  cursor: "pointer",
+                }}
+              >
+                <option value="30m">Every 30 minutes</option>
+                <option value="1h">Every 1 hour</option>
+                <option value="6h">Every 6 hours</option>
+                <option value="12h">Every 12 hours</option>
+                <option value="24h">Daily</option>
+              </select>
+            </div>
+          </div>
+
+          {/* Run Sweep Now + Status */}
+          <div style={{ display: "flex", gap: 16, alignItems: "flex-start", flexWrap: "wrap" }}>
+            <div>
+              <button
+                onClick={handleRunSweep}
+                disabled={sweeping || gdriveFolders.length === 0}
+                style={{
+                  ...btnBase,
+                  background: "#2E7D32",
+                  color: "#fff",
+                  border: "none",
+                  opacity: sweeping || gdriveFolders.length === 0 ? 0.6 : 1,
+                }}
+                onMouseEnter={(e) => { if (!sweeping && gdriveFolders.length > 0) e.target.style.opacity = 0.85; }}
+                onMouseLeave={(e) => { e.target.style.opacity = sweeping || gdriveFolders.length === 0 ? 0.6 : 1; }}
+              >
+                {sweeping && <Spinner />}
+                {sweeping ? "Sweeping..." : "Run Sweep Now"}
+              </button>
+              {sweepResult && (
+                <div
+                  style={{
+                    fontSize: 13,
+                    fontWeight: 500,
+                    marginTop: 8,
+                    color: sweepResult.ok ? "#2E7D32" : COLORS.error,
+                  }}
+                >
+                  {sweepResult.ok
+                    ? `Done: ${sweepResult.data.newFilesFound} new files found, ${sweepResult.data.saved} saved, ${sweepResult.data.failed} failed${sweepResult.data.dedupMerged ? `, ${sweepResult.data.dedupMerged} dedup merged` : ""}`
+                    : sweepResult.msg}
+                </div>
+              )}
+            </div>
+
+            {/* Last Sweep Status */}
+            {sweepStatus && (
+              <div
+                style={{
+                  flex: 1,
+                  minWidth: 240,
+                  padding: "12px 16px",
+                  background: "#f8f9fb",
+                  borderRadius: 8,
+                  border: `1px solid ${COLORS.border}`,
+                }}
+              >
+                <div style={{ fontWeight: 600, fontSize: 13, color: COLORS.textPrimary, marginBottom: 6 }}>
+                  Sweep Status
+                </div>
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "4px 16px", fontSize: 12 }}>
+                  <div style={{ color: COLORS.textSecondary }}>Configured folders:</div>
+                  <div style={{ fontWeight: 600 }}>{sweepStatus.configuredFolders}</div>
+                  <div style={{ color: COLORS.textSecondary }}>Total files scanned:</div>
+                  <div style={{ fontWeight: 600 }}>{sweepStatus.totalScannedFiles}</div>
+                  <div style={{ color: COLORS.textSecondary }}>Failed scans:</div>
+                  <div style={{ fontWeight: 600, color: sweepStatus.totalFailedFiles > 0 ? COLORS.error : "inherit" }}>
+                    {sweepStatus.totalFailedFiles}
+                  </div>
+                  <div style={{ color: COLORS.textSecondary }}>Pending new files:</div>
+                  <div style={{ fontWeight: 600, color: sweepStatus.pendingNewFiles > 0 ? COLORS.primary : "inherit" }}>
+                    {sweepStatus.pendingNewFiles}
+                  </div>
+                  {sweepStatus.lastSweep && (
+                    <>
+                      <div style={{ color: COLORS.textSecondary }}>Last sweep:</div>
+                      <div style={{ fontWeight: 600 }}>
+                        {new Date(sweepStatus.lastSweep.timestamp).toLocaleString()}
+                      </div>
+                    </>
+                  )}
+                </div>
+              </div>
+            )}
           </div>
         </Card>
       </div>
