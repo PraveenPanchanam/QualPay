@@ -2,6 +2,7 @@ const { Vendor, ItemCatalog } = require('../models');
 const { Op } = require('sequelize');
 const { getAnthropicApiKey } = require('./getApiKey');
 const { categorizeItems } = require('./categorize');
+const { findMatchingItem } = require('./deduplicateItems');
 
 // Simple keyword-to-category mapping
 function guessCategory(itemName) {
@@ -150,8 +151,12 @@ Return ONLY valid JSON.`;
     for (let i = 0; i < extracted.items.length; i++) {
       const item = extracted.items[i];
       if (item.name) {
-        const existingItem = await ItemCatalog.findOne({
-          where: { name: { [Op.iLike]: `%${item.name}%` } },
+        const existingItem = await findMatchingItem({
+          name: item.name,
+          upc: item.upc,
+          sku: item.sku,
+          brand: item.brand,
+          description: item.description,
         });
         if (existingItem) {
           existingMatches[i] = existingItem;
