@@ -11,6 +11,7 @@ const shiftsRouter = require('./routes/shifts');
 const payrollRouter = require('./routes/payroll');
 const timeEntriesRouter = require('./routes/timeEntries');
 const rolesRouter = require('./routes/roles');
+const authRouter = require('./routes/auth');
 
 const app = express();
 const PORT = process.env.PORT || 3001;
@@ -32,6 +33,7 @@ app.use('/api/shifts', shiftsRouter);
 app.use('/api/payroll', payrollRouter);
 app.use('/api/time-entries', timeEntriesRouter);
 app.use('/api/roles', rolesRouter);
+app.use('/api/auth', authRouter);
 
 // Health check
 app.get('/api/health', (req, res) => {
