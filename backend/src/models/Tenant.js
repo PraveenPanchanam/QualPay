@@ -3,30 +3,45 @@ const sequelize = require('../database');
 
 const Tenant = sequelize.define('Tenant', {
   id: {
-    type: DataTypes.INTEGER,
+    type: DataTypes.UUID,
+    defaultValue: DataTypes.UUIDV4,
     primaryKey: true,
-    autoIncrement: true,
   },
   name: {
-    type: DataTypes.STRING,
+    type: DataTypes.TEXT,
     allowNull: false,
   },
-  businessType: {
-    type: DataTypes.STRING,
-    allowNull: true,
-    defaultValue: 'restaurant',
+  schemaName: {
+    type: DataTypes.TEXT,
+    allowNull: false,
+    unique: true,
+    field: 'schema_name',
   },
-  address: {
+  businessType: {
     type: DataTypes.TEXT,
     allowNull: true,
+    field: 'business_type',
   },
-  logoUrl: {
-    type: DataTypes.STRING,
-    allowNull: true,
+  currency: {
+    type: DataTypes.TEXT,
+    allowNull: false,
+    defaultValue: 'USD',
+  },
+  timezone: {
+    type: DataTypes.TEXT,
+    allowNull: false,
+    defaultValue: 'UTC',
+  },
+  status: {
+    type: DataTypes.ENUM('active', 'suspended'),
+    allowNull: false,
+    defaultValue: 'active',
   },
 }, {
   tableName: 'tenants',
+  schema: 'public',
   timestamps: true,
+  underscored: true,
 });
 
 module.exports = Tenant;
