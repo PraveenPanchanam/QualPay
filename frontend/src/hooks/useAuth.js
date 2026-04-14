@@ -134,10 +134,19 @@ export function useAuth() {
     (feature) => {
       if (!user) return false;
       if (user.isSuperAdmin) return true;
-      const privileges = user.privileges || {};
-      return !!privileges[feature];
+      // The legacy single-tenant auth returned per-feature privileges
+      // computed from the user's Role row. The multi-tenant login endpoint
+      // doesn't compute per-feature privileges (yet) — the Role / Privilege
+      // tables live inside each tenant schema and the login path runs
+      // before tenantScopeMiddleware. Until privilege derivation is wired
+      // into select-tenant, an authenticated tenant user sees all features
+      // their tenant supports. Fine-grained gating returns once the
+      // tenant-scoped privilege lookup is rebuilt.
+      if (tenant) return true;
+      // No tenant = no access (super admin is handled above).
+      return false;
     },
-    [user]
+    [user, tenant]
   );
 
   return {

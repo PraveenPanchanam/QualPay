@@ -26,9 +26,31 @@ async function createTenantSchema(schemaName, { transaction } = {}) {
   assertSafeSchemaName(schemaName);
   await sequelize.query(`CREATE SCHEMA IF NOT EXISTS "${schemaName}"`, { transaction });
 
-  // Create each tenant-scoped table inside the schema.
-  for (const Model of TENANT_SCOPED_MODELS) {
-    await Model.sync({ schema: schemaName, transaction });
+  // Sequelize v6's Model.sync({schema}) qualifies CREATE TABLE with the
+  // target schema, but some auxiliary DDL (notably CREATE INDEX for models
+  // that declare `indexes:` without explicit schema, and FK references via
+  // `references: { model: 'x' }` as a bare string) is emitted unqualified
+  // and resolves via search_path. Without setting it, these statements land
+  // in `public` or fail. Setting LOCAL here within the caller's transaction
+  // ensures all Model.sync DDL lands consistently in the target schema.
+  const pathStmt = transaction
+    ? `SET LOCAL search_path TO "${schemaName}", public`
+    : `SET search_path TO "${schemaName}", public`;
+  await sequelize.query(pathStmt, { transaction });
+
+  try {
+    // Create each tenant-scoped table inside the schema, in FK-dependency
+    // order (see TENANT_SCOPED_MODELS comment in models/index.js).
+    for (const Model of TENANT_SCOPED_MODELS) {
+      await Model.sync({ schema: schemaName, transaction });
+    }
+  } finally {
+    // Restore search_path for non-transactional callers so we don't leak
+    // state into the pool connection. SET LOCAL inside a transaction
+    // auto-reverts on commit/rollback.
+    if (!transaction) {
+      await sequelize.query(`SET search_path TO "$user", public`);
+    }
   }
 }
 
