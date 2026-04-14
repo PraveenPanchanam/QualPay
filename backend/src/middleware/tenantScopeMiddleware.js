@@ -38,7 +38,7 @@ async function tenantScopeMiddleware(req, res, next) {
     req.tx = tx;
 
     let settled = false;
-    res.on('finish', async () => {
+    const settle = async () => {
       if (settled) return;
       settled = true;
       try {
@@ -47,11 +47,20 @@ async function tenantScopeMiddleware(req, res, next) {
       } catch (err) {
         console.error('tenantScopeMiddleware commit/rollback error:', err);
       }
-    });
+    };
+    // 'finish' fires on normal response completion.
+    // 'close' fires when the client disconnects mid-response — catches the abort
+    // case where 'finish' never fires, preventing transaction leaks.
+    res.on('finish', settle);
+    res.on('close', settle);
 
     return next();
   } catch (err) {
-    if (tx) await tx.rollback().catch(() => {});
+    if (tx) {
+      await tx.rollback().catch((rbErr) => {
+        console.error('tenantScopeMiddleware rollback error (after transaction-open failure):', rbErr);
+      });
+    }
     console.error('tenantScopeMiddleware transaction error:', err);
     return res.status(500).json({ error: 'Failed to scope request to tenant' });
   }

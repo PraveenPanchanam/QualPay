@@ -17,6 +17,11 @@ const Tenant = sequelize.define('Tenant', {
     type: DataTypes.TEXT,
     allowNull: false,
     unique: true,
+    // Belt-and-suspenders: this column feeds directly into `SET LOCAL search_path`
+    // interpolation in tenantScopeMiddleware. If `underscored: true` is ever
+    // removed or overridden, an implicit mapping would silently break and the
+    // middleware would fall through to platform-mode (massive privilege issue).
+    field: 'schema_name',
   },
   businessType: {
     type: DataTypes.TEXT,
