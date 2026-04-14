@@ -41,8 +41,8 @@ function guessCategory(itemName) {
  */
 async function scanReceiptImage(base64Data, mediaType, receiptImageUrl, options = {}) {
   const { fileName, tx } = options;
-  // Get API key
-  const apiKey = await getAnthropicApiKey();
+  // Get API key — thread tx so the TenantSetting lookup hits the tenant schema.
+  const apiKey = await getAnthropicApiKey(1, tx);
   if (!apiKey) {
     throw new Error('Anthropic API key not configured. Go to Inventory Settings to add your API key.');
   }
@@ -222,7 +222,7 @@ Return ONLY valid JSON.`;
     let categorized = [];
     if (itemsToCateg.length > 0) {
       try {
-        categorized = await categorizeItems(itemsToCateg);
+        categorized = await categorizeItems(itemsToCateg, tx);
       } catch (e) {
         console.error('AI categorization failed, falling back to keyword:', e.message);
         categorized = itemsToCateg.map(item => ({ ...item, category: guessCategory(item.name) }));
@@ -323,7 +323,7 @@ Return ONLY valid JSON.`;
       try {
         const issueHints = bestValidation.issues.map(i => `- ${i.message}`).join('\n');
         const retryResult = await scanReceiptImageWithFeedback(
-          base64Data, mediaType, receiptImageUrl, fileName, issueHints, bestResult
+          base64Data, mediaType, receiptImageUrl, fileName, issueHints, bestResult, tx
         );
         const retryValidation = validateScanResult(retryResult);
         retryResult.validation = retryValidation;
@@ -355,8 +355,8 @@ Return ONLY valid JSON.`;
 /**
  * Smart retry with specific feedback about what went wrong in the previous attempt.
  */
-async function scanReceiptImageWithFeedback(base64Data, mediaType, receiptImageUrl, fileName, issueHints, previousResult) {
-  const apiKey = await getAnthropicApiKey();
+async function scanReceiptImageWithFeedback(base64Data, mediaType, receiptImageUrl, fileName, issueHints, previousResult, tx) {
+  const apiKey = await getAnthropicApiKey(1, tx);
   if (!apiKey) throw new Error('Anthropic API key not configured.');
 
   const Anthropic = require('@anthropic-ai/sdk');
@@ -455,12 +455,12 @@ Return ONLY valid JSON, no markdown.`;
 /**
  * Legacy enhanced re-scan (kept for backward compatibility).
  */
-async function scanReceiptImageWithEnhancedPrompt(base64Data, mediaType, receiptImageUrl, fileName) {
+async function scanReceiptImageWithEnhancedPrompt(base64Data, mediaType, receiptImageUrl, fileName, tx) {
   // Re-run scanReceiptImage but with a modified prompt approach
   // We call the same function with _isRetry flag to prevent infinite recursion
   // The enhanced context is passed through the fileName in the extraction step
 
-  const apiKey = await getAnthropicApiKey();
+  const apiKey = await getAnthropicApiKey(1, tx);
   if (!apiKey) throw new Error('Anthropic API key not configured.');
 
   const Anthropic = require('@anthropic-ai/sdk');

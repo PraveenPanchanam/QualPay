@@ -1,13 +1,16 @@
 const { getAnthropicApiKey } = require('./getApiKey');
 const { ItemCatalog } = require('../models');
 
-// Get existing category mappings as context for Claude
-async function getCategoryContext() {
+// Get existing category mappings as context for Claude.
+// `tx` threads the caller's tenant transaction so the ItemCatalog read hits
+// the right tenant schema via the middleware's SET LOCAL search_path.
+async function getCategoryContext(tx) {
   const items = await ItemCatalog.findAll({
     where: { isNew: false }, // only reviewed/confirmed items
     attributes: ['name', 'category', 'brand'],
     limit: 100,
     order: [['updatedAt', 'DESC']],
+    transaction: tx,
   });
   return items.map(i => `${i.name} (${i.brand || 'no brand'}) -> ${i.category}`).join('\n');
 }
@@ -17,14 +20,16 @@ const VALID_CATEGORIES = [
   'oils', 'frozen', 'cleaning', 'paper_goods', 'disposables', 'equipment', 'other'
 ];
 
-async function categorizeItems(items) {
-  const apiKey = await getAnthropicApiKey();
+async function categorizeItems(items, tx) {
+  // Pass tx so the TenantSetting lookup inside getAnthropicApiKey hits the
+  // correct schema (falls back to env var if no tenant-scoped key is set).
+  const apiKey = await getAnthropicApiKey(1, tx);
   if (!apiKey) {
     // Fallback to keyword matching
     return items.map(item => ({ ...item, category: keywordCategory(item.name) }));
   }
 
-  const existingMappings = await getCategoryContext();
+  const existingMappings = await getCategoryContext(tx);
 
   const Anthropic = require('@anthropic-ai/sdk');
   const client = new Anthropic({ apiKey });
