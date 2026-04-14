@@ -59,18 +59,34 @@ describe('jwt', () => {
     expect(() => verifyAuthToken(weird)).toThrow(/token type/);
   });
 
+  test('verifyPreAuthToken rejects token with unknown type claim', () => {
+    const weird = jwt.sign({ userId: 'u1', type: 'refresh' }, process.env.JWT_SECRET);
+    expect(() => verifyPreAuthToken(weird)).toThrow(/token type/);
+  });
+
+  test('signAuthToken throws if tenantId is neither string nor null', () => {
+    expect(() => signAuthToken({ userId: 'u1', tenantId: {}, isSuperAdmin: false }))
+      .toThrow(/tenantId must be a string or null/);
+    expect(() => signAuthToken({ userId: 'u1', tenantId: 42, isSuperAdmin: false }))
+      .toThrow(/tenantId must be a string or null/);
+    expect(() => signAuthToken({ userId: 'u1', tenantId: [], isSuperAdmin: false }))
+      .toThrow(/tenantId must be a string or null/);
+  });
+
   test('verifyAuthToken rejects malformed tokens', () => {
     expect(() => verifyAuthToken('not.a.token')).toThrow(/jwt malformed|invalid token/i);
   });
 
-  test('verifyAuthToken rejects null/undefined token input', () => {
-    expect(() => verifyAuthToken(null)).toThrow();
-    expect(() => verifyAuthToken(undefined)).toThrow();
+  test('verifyAuthToken rejects null/undefined/empty token input with stable message', () => {
+    expect(() => verifyAuthToken(null)).toThrow('token is required');
+    expect(() => verifyAuthToken(undefined)).toThrow('token is required');
+    expect(() => verifyAuthToken('')).toThrow('token is required');
   });
 
-  test('verifyPreAuthToken rejects null/undefined token input', () => {
-    expect(() => verifyPreAuthToken(null)).toThrow();
-    expect(() => verifyPreAuthToken(undefined)).toThrow();
+  test('verifyPreAuthToken rejects null/undefined/empty token input with stable message', () => {
+    expect(() => verifyPreAuthToken(null)).toThrow('token is required');
+    expect(() => verifyPreAuthToken(undefined)).toThrow('token is required');
+    expect(() => verifyPreAuthToken('')).toThrow('token is required');
   });
 
   test('verifyAuthToken rejects tokens signed with different secret', () => {
