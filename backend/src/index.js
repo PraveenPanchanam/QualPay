@@ -21,9 +21,7 @@ const receiptsRouter = require('./routes/receipts');
 const settingsRouter = require('./routes/settings');
 const gdriveRouter = require('./routes/gdrive');
 const invoiceHistoryRouter = require('./routes/invoiceHistory');
-// superAdminRouter will be created in Task 18. Commenting out for now so
-// index.js stays loadable until that task lands. Task 18 uncomments.
-// const superAdminRouter = require('./routes/superAdmin');
+const superAdminRouter = require('./routes/superAdmin');
 
 const { authMiddleware } = require('./middleware/authMiddleware');
 const { tenantScopeMiddleware } = require('./middleware/tenantScopeMiddleware');
@@ -44,9 +42,10 @@ app.use((req, _res, next) => {
 app.get('/api/health', (_req, res) => res.json({ status: 'ok', timestamp: new Date().toISOString() }));
 app.use('/api/auth', authRouter);
 
-// Super Admin back-office (auth required; super-admin gate inside router)
-// Enabled in Task 18.
-// app.use('/api/admin', authMiddleware, superAdminRouter);
+// Super Admin back-office (auth required; super-admin gate inside router).
+// Mounted BEFORE the tenantScopeMiddleware below because super admin operates
+// in platform mode (no tenantId). The router has its own isSuperAdmin gate.
+app.use('/api/admin', authMiddleware, superAdminRouter);
 
 // All other /api/* routes: auth + tenant scope
 app.use('/api', authMiddleware, tenantScopeMiddleware);
