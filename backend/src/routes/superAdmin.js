@@ -1,10 +1,22 @@
 const express = require('express');
+const { UniqueConstraintError } = require('sequelize');
 const router = express.Router();
 const sequelize = require('../database');
 const { User, Tenant, TenantMembership } = require('../models');
 const { hashPassword } = require('../utils/password');
 const { slugifySchemaName } = require('../utils/schemaName');
 const { createTenantSchema } = require('../tenantSchema');
+
+// Hash a password and surface validation errors (empty / over 72 bytes) as 400
+// rather than letting hashPassword's throw fall through to a 500.
+async function hashOr400(res, password) {
+  try {
+    return await hashPassword(password);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+    return null;
+  }
+}
 
 // Gate: super admin only. This router is mounted AFTER authMiddleware in
 // index.js, so req.auth should be populated. We still guard defensively
@@ -65,12 +77,34 @@ router.post('/tenants', async (req, res) => {
   if (!name || typeof name !== 'string' || name.trim() === '') {
     return res.status(400).json({ error: 'name is required' });
   }
+  // If ownerEmail is provided, ownerPassword must be too — and vice versa.
+  // Otherwise a client sending only ownerEmail would silently skip owner
+  // creation and get a misleading 201 with owner: null.
+  if ((ownerEmail && !ownerPassword) || (!ownerEmail && ownerPassword)) {
+    return res.status(400).json({ error: 'ownerEmail and ownerPassword must both be provided (or both omitted)' });
+  }
+
+  // Slug generation: catch "no alphanumeric characters" as 400 rather than 500.
+  let schemaName;
+  try {
+    schemaName = slugifySchemaName(name);
+  } catch (err) {
+    return res.status(400).json({ error: err.message });
+  }
+
+  // Validate owner password outside the transaction so hashPassword errors
+  // surface as 400 without leaving a dangling schema.
+  let ownerPasswordHash = null;
+  if (ownerEmail && ownerPassword) {
+    ownerPasswordHash = await hashOr400(res, ownerPassword);
+    if (ownerPasswordHash === null) return; // response already sent
+  }
 
   try {
-    let schemaName = slugifySchemaName(name);
     // Dedupe: if the slug collides with an existing tenant's schema_name,
-    // append a timestamp. Cheap collision resolution for the rare case where
-    // two tenants share a name; keeps the base slug readable.
+    // append a timestamp. Race-safe enough for a super-admin-only endpoint;
+    // a true concurrent collision is caught as a unique-constraint error
+    // below (→ 409).
     const existing = await Tenant.findAll({ where: { schemaName } });
     if (existing.length > 0) {
       schemaName = `${schemaName}_${Date.now()}`;
@@ -93,11 +127,11 @@ router.post('/tenants', async (req, res) => {
       );
 
       let owner = null;
-      if (ownerEmail && ownerPassword) {
+      if (ownerEmail && ownerPasswordHash) {
         owner = await User.create(
           {
             email: ownerEmail,
-            passwordHash: await hashPassword(ownerPassword),
+            passwordHash: ownerPasswordHash,
             fullName: ownerFullName || ownerEmail,
             isSuperAdmin: false,
           },
@@ -116,6 +150,11 @@ router.post('/tenants', async (req, res) => {
       owner: result.owner ? publicUser(result.owner) : null,
     });
   } catch (err) {
+    if (err instanceof UniqueConstraintError) {
+      // Race: two concurrent POST /tenants with the same name collided on
+      // schemaName or email. Caller can retry with a different name.
+      return res.status(409).json({ error: 'Tenant or owner already exists — retry with different values' });
+    }
     console.error('create tenant error:', err);
     res.status(500).json({ error: 'Failed to create tenant' });
   }
@@ -142,6 +181,11 @@ router.post('/users', async (req, res) => {
   if (!password) return res.status(400).json({ error: 'password is required' });
   if (!fullName) return res.status(400).json({ error: 'fullName is required' });
 
+  // Hash outside the transaction so 72-byte / empty errors surface as 400
+  // instead of aborting a transaction that was never really started.
+  const passwordHash = await hashOr400(res, password);
+  if (passwordHash === null) return;
+
   try {
     const result = await sequelize.transaction(async (tx) => {
       // Single transaction: user + memberships commit together so a
@@ -150,7 +194,7 @@ router.post('/users', async (req, res) => {
         {
           email,
           fullName,
-          passwordHash: await hashPassword(password),
+          passwordHash,
           isSuperAdmin: !!isSuperAdmin,
         },
         { transaction: tx }
@@ -170,6 +214,9 @@ router.post('/users', async (req, res) => {
       fullName: result.fullName,
     });
   } catch (err) {
+    if (err instanceof UniqueConstraintError) {
+      return res.status(409).json({ error: 'A user with that email already exists' });
+    }
     console.error('create user error:', err);
     res.status(500).json({ error: 'Failed to create user' });
   }
@@ -178,10 +225,16 @@ router.post('/users', async (req, res) => {
 router.post('/users/:id/password', async (req, res) => {
   const { password } = req.body || {};
   if (!password) return res.status(400).json({ error: 'password is required' });
+
+  const user = await User.findByPk(req.params.id).catch(() => null);
+  if (!user) return res.status(404).json({ error: 'User not found' });
+
+  // Hash outside the try so validation errors surface as 400 not 500.
+  const passwordHash = await hashOr400(res, password);
+  if (passwordHash === null) return;
+
   try {
-    const user = await User.findByPk(req.params.id);
-    if (!user) return res.status(404).json({ error: 'User not found' });
-    user.passwordHash = await hashPassword(password);
+    user.passwordHash = passwordHash;
     await user.save();
     res.json({ ok: true });
   } catch (err) {
@@ -194,11 +247,26 @@ router.post('/users/:id/memberships', async (req, res) => {
   const { tenantId } = req.body || {};
   if (!tenantId) return res.status(400).json({ error: 'tenantId is required' });
   try {
+    // Pre-check existence so FK violations surface as 404, not a generic 500.
+    // Membership refers to both public.users and public.tenants; if either is
+    // missing the foreign key insert would fail with a less helpful error.
+    const [user, tenant] = await Promise.all([
+      User.findByPk(req.params.id),
+      Tenant.findByPk(tenantId),
+    ]);
+    if (!user) return res.status(404).json({ error: 'User not found' });
+    if (!tenant) return res.status(404).json({ error: 'Tenant not found' });
+
     const [membership] = await TenantMembership.findOrCreate({
       where: { userId: req.params.id, tenantId },
       defaults: { userId: req.params.id, tenantId },
     });
-    res.status(201).json(membership);
+    res.status(201).json({
+      id: membership.id,
+      userId: membership.userId,
+      tenantId: membership.tenantId,
+      createdAt: membership.createdAt,
+    });
   } catch (err) {
     console.error('add membership error:', err);
     res.status(500).json({ error: 'Failed to add membership' });

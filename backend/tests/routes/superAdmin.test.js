@@ -275,15 +275,43 @@ describe('POST /api/admin/users/:id/memberships', () => {
     expect(res.body.error).toMatch(/tenantId/i);
   });
 
-  test('201 returns the membership (findOrCreate)', async () => {
-    TenantMembership.findOrCreate.mockResolvedValue([{ id: 'm1', userId: 'u1', tenantId: 't1' }, true]);
+  test('404 when user does not exist', async () => {
+    User.findByPk.mockResolvedValue(null);
+    Tenant.findByPk.mockResolvedValue({ id: 't1' });
+    const res = await request(buildApp(true)).post('/api/admin/users/bogus/memberships').send({ tenantId: 't1' });
+    expect(res.status).toBe(404);
+    expect(res.body.error).toMatch(/user not found/i);
+    expect(TenantMembership.findOrCreate).not.toHaveBeenCalled();
+  });
+
+  test('404 when tenant does not exist', async () => {
+    User.findByPk.mockResolvedValue({ id: 'u1' });
+    Tenant.findByPk.mockResolvedValue(null);
+    const res = await request(buildApp(true)).post('/api/admin/users/u1/memberships').send({ tenantId: 'bogus' });
+    expect(res.status).toBe(404);
+    expect(res.body.error).toMatch(/tenant not found/i);
+    expect(TenantMembership.findOrCreate).not.toHaveBeenCalled();
+  });
+
+  test('201 returns whitelisted membership fields (findOrCreate)', async () => {
+    User.findByPk.mockResolvedValue({ id: 'u1' });
+    Tenant.findByPk.mockResolvedValue({ id: 't1' });
+    TenantMembership.findOrCreate.mockResolvedValue([
+      { id: 'm1', userId: 'u1', tenantId: 't1', createdAt: new Date('2026-04-13') },
+      true,
+    ]);
     const res = await request(buildApp(true)).post('/api/admin/users/u1/memberships').send({ tenantId: 't1' });
     expect(res.status).toBe(201);
-    expect(TenantMembership.findOrCreate).toHaveBeenCalled();
+    expect(res.body).toEqual(expect.objectContaining({ id: 'm1', userId: 'u1', tenantId: 't1' }));
   });
 
   test('idempotent: returns 201 even when membership already existed', async () => {
-    TenantMembership.findOrCreate.mockResolvedValue([{ id: 'm1', userId: 'u1', tenantId: 't1' }, false]);
+    User.findByPk.mockResolvedValue({ id: 'u1' });
+    Tenant.findByPk.mockResolvedValue({ id: 't1' });
+    TenantMembership.findOrCreate.mockResolvedValue([
+      { id: 'm1', userId: 'u1', tenantId: 't1', createdAt: new Date() },
+      false,
+    ]);
     const res = await request(buildApp(true)).post('/api/admin/users/u1/memberships').send({ tenantId: 't1' });
     expect(res.status).toBe(201);
   });
@@ -301,5 +329,89 @@ describe('DELETE /api/admin/users/:id/memberships/:tenantId', () => {
     TenantMembership.destroy.mockResolvedValue(0);
     const res = await request(buildApp(true)).delete('/api/admin/users/u1/memberships/t1');
     expect(res.status).toBe(204);
+  });
+});
+
+// ===== Quality-bar additions from code review =====
+
+describe('POST /api/admin/tenants — owner credential validation', () => {
+  test('400 when ownerEmail given without ownerPassword', async () => {
+    const res = await request(buildApp(true)).post('/api/admin/tenants').send({
+      name: 'Acme', ownerEmail: 'a@e.com',
+    });
+    expect(res.status).toBe(400);
+    expect(res.body.error).toMatch(/ownerEmail and ownerPassword/i);
+    expect(createTenantSchema).not.toHaveBeenCalled();
+  });
+
+  test('400 when ownerPassword given without ownerEmail', async () => {
+    const res = await request(buildApp(true)).post('/api/admin/tenants').send({
+      name: 'Acme', ownerPassword: 'pass',
+    });
+    expect(res.status).toBe(400);
+    expect(res.body.error).toMatch(/ownerEmail and ownerPassword/i);
+  });
+
+  test('400 when ownerPassword is empty string (caught by paired-credential check)', async () => {
+    // Empty string is falsy, so the `(ownerEmail && !ownerPassword)` check
+    // fires before hashPassword is ever called. No mock rejection needed;
+    // queuing one here would leak into later tests via mockRejectedValueOnce.
+    const res = await request(buildApp(true)).post('/api/admin/tenants').send({
+      name: 'Acme', ownerEmail: 'a@e.com', ownerPassword: '',
+    });
+    expect(res.status).toBe(400);
+    expect(res.body.error).toMatch(/ownerEmail and ownerPassword/i);
+  });
+
+  test('400 when name has no alphanumerics (slugifySchemaName throws)', async () => {
+    const res = await request(buildApp(true)).post('/api/admin/tenants').send({ name: '!!!' });
+    expect(res.status).toBe(400);
+    expect(res.body.error).toMatch(/alphanumeric|unsafe|name/i);
+    expect(createTenantSchema).not.toHaveBeenCalled();
+  });
+
+  test('409 when concurrent create collides on unique constraint', async () => {
+    const { UniqueConstraintError } = require('sequelize');
+    Tenant.findAll.mockResolvedValue([]);
+    Tenant.create.mockRejectedValue(new UniqueConstraintError({ errors: [] }));
+    const res = await request(buildApp(true)).post('/api/admin/tenants').send({ name: 'Acme' });
+    expect(res.status).toBe(409);
+    expect(res.body.error).toMatch(/already exists|retry/i);
+  });
+});
+
+describe('POST /api/admin/users — password and duplicate validation', () => {
+  test('400 when password exceeds 72 bytes (hashPassword throws)', async () => {
+    const { hashPassword } = require('../../src/utils/password');
+    hashPassword.mockRejectedValueOnce(new Error('hashPassword: password must not exceed 72 bytes (bcrypt limit)'));
+    const res = await request(buildApp(true)).post('/api/admin/users').send({
+      email: 'x@e.com', password: 'a'.repeat(73), fullName: 'X',
+    });
+    expect(res.status).toBe(400);
+    expect(res.body.error).toMatch(/72 bytes/i);
+    expect(User.create).not.toHaveBeenCalled();
+  });
+
+  test('409 when email already exists', async () => {
+    const { UniqueConstraintError } = require('sequelize');
+    User.create.mockRejectedValue(new UniqueConstraintError({ errors: [] }));
+    const res = await request(buildApp(true)).post('/api/admin/users').send({
+      email: 'dup@e.com', password: 'p', fullName: 'Dup',
+    });
+    expect(res.status).toBe(409);
+    expect(res.body.error).toMatch(/already exists/i);
+  });
+});
+
+describe('POST /api/admin/users/:id/password — 400 on hashPassword error', () => {
+  test('400 when password exceeds 72 bytes', async () => {
+    const { hashPassword } = require('../../src/utils/password');
+    User.findByPk.mockResolvedValue({ id: 'u1', passwordHash: 'old', save: jest.fn() });
+    hashPassword.mockRejectedValueOnce(new Error('hashPassword: password must not exceed 72 bytes (bcrypt limit)'));
+    const res = await request(buildApp(true))
+      .post('/api/admin/users/u1/password')
+      .send({ password: 'a'.repeat(73) });
+    expect(res.status).toBe(400);
+    expect(res.body.error).toMatch(/72 bytes/i);
   });
 });
