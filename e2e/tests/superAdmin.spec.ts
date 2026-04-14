@@ -84,10 +84,12 @@ test.describe('Super admin provisioning', () => {
 
     await page.getByRole('button', { name: /create user/i }).click();
 
-    // The user should appear in the table
-    await expect(page.getByText(email, { exact: false })).toBeVisible({
-      timeout: 15_000,
-    });
+    // The user should appear in the table. Scope to a table cell specifically —
+    // without this, strict mode finds both the cell AND the "Created user ..."
+    // success banner and fails.
+    await expect(
+      page.getByRole('cell', { name: new RegExp(escapeRegex(email)) })
+    ).toBeVisible({ timeout: 15_000 });
   });
 });
 

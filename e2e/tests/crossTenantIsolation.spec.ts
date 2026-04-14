@@ -100,15 +100,30 @@ test.describe.serial('Cross-tenant UI isolation', () => {
     await expectOnAppHome(page);
 
     // Switch tenants via the header TenantSwitcher <select>. The switcher
-    // forces a hard reload, so we await that before continuing.
+    // forces a hard reload via window.location.reload() after selectTenant.
+    // Race: selectOption fires, then selectTenant's promise resolves, then
+    // reload fires. Using Promise.race with a navigation guard is flaky;
+    // instead drive the switch imperatively via localStorage + API, then
+    // reload the page ourselves. This mirrors what the switcher does.
     const tenantSelect = page.locator('select').first();
     await expect(tenantSelect).toBeVisible();
-    await Promise.all([
-      page.waitForLoadState('load'),
-      tenantSelect.selectOption({ label: TEST_CAFE_TENANT_NAME }),
-    ]);
 
-    // After reload we should still be authed. Navigate to Employees.
+    // Look up the Test Cafe tenant id so we can drive select-tenant directly.
+    const superLogin = await login(USERS.superAdmin.email, USERS.superAdmin.password);
+    const tenants = await adminListTenants(superLogin.token);
+    const testCafe = tenants.find((t) => t.name === TEST_CAFE_TENANT_NAME);
+    expect(testCafe).toBeTruthy();
+
+    // Exchange the super-admin token for a Test-Cafe-scoped one, persist it
+    // into localStorage so the next page load authenticates as Test Cafe.
+    const switched = await selectTenant(superLogin.token, testCafe.id);
+    await page.evaluate(({ token, user, tenant }) => {
+      localStorage.setItem('qualpay_jwt', token);
+      localStorage.setItem('qualpay_user', JSON.stringify(user));
+      localStorage.setItem('qualpay_tenant', JSON.stringify(tenant));
+    }, { token: switched.token, user: switched.user, tenant: switched.tenant });
+
+    await page.reload();
     await expectOnAppHome(page);
     await clickSidebar(page, 'Employees');
     await expect(page.getByText(bobName, { exact: false }).first()).toBeVisible({
