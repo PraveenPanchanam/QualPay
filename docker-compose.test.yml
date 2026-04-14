@@ -1,0 +1,69 @@
+services:
+  # PostgreSQL database — tmpfs so each run starts from a clean slate.
+  db-test:
+    image: postgres:16-alpine
+    container_name: qualpay-db-test
+    restart: "no"
+    environment:
+      POSTGRES_DB: qualpay_test
+      POSTGRES_USER: qualpay
+      POSTGRES_PASSWORD: qualpay123
+    # tmpfs keeps the test DB fully in RAM — teardown plus `up` gives a
+    # completely clean DB every time without the volume-delete dance.
+    tmpfs:
+      - /var/lib/postgresql/data
+    ports:
+      - "55432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U qualpay -d qualpay_test"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  backend-test:
+    build: ./backend
+    container_name: qualpay-backend-test
+    restart: "no"
+    # The prebuilt frontend image's nginx.conf hardcodes proxy_pass to the
+    # hostname `backend`. Expose an alias on the default compose network so
+    # frontend-test can reach us under either name.
+    networks:
+      default:
+        aliases:
+          - backend
+    environment:
+      DB_HOST: db-test
+      DB_PORT: 5432
+      DB_NAME: qualpay_test
+      DB_USER: qualpay
+      DB_PASSWORD: qualpay123
+      PORT: 3001
+      NODE_ENV: test
+      # JWT secret and super-admin / ShopKiraana-owner credentials must match
+      # what scripts/migrate-to-multi-tenant.js expects.
+      JWT_SECRET: ${E2E_JWT_SECRET:-test-secret-do-not-use-in-prod}
+      SUPER_ADMIN_EMAIL: ${E2E_SUPER_ADMIN_EMAIL:-superadmin@qualsharp.local}
+      SUPER_ADMIN_PASSWORD: ${E2E_SUPER_ADMIN_PASSWORD:-ChangeMeSuper123!}
+      SHOPKIRAANA_OWNER_EMAIL: ${E2E_SHOPKIRAANA_OWNER_EMAIL:-owner@shopkiraana.local}
+      SHOPKIRAANA_OWNER_PASSWORD: ${E2E_SHOPKIRAANA_OWNER_PASSWORD:-ChangeMeOwner123!}
+      # ANTHROPIC_API_KEY intentionally omitted — AI features not under test.
+    ports:
+      - "53001:3001"
+    depends_on:
+      db-test:
+        condition: service_healthy
+    volumes:
+      - ./seed-data.json:/app/seed-data.json:ro
+
+  frontend-test:
+    build: ./frontend
+    container_name: qualpay-frontend-test
+    restart: "no"
+    environment:
+      # Frontend is built at image build time, so this is mostly informational;
+      # nginx proxies /api → backend-test via the internal network.
+      VITE_API_URL: http://backend-test:3001
+    ports:
+      - "55174:80"
+    depends_on:
+      - backend-test
