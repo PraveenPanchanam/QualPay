@@ -2793,6 +2793,793 @@ Capture the output in the PR description as evidence.
 
 ---
 
+## Phase 12 — Playwright E2E tests (quality gate)
+
+**Prerequisite:** Phases 0–11 must be complete. Playwright tests exercise the full stack and require a running backend + frontend.
+
+**Goal:** Durable `.spec.ts` files covering auth, tenant isolation, super-admin provisioning, ShopKiraana data preservation, and existing-feature regression. Plus a final agent-driven Playwright MCP exploratory run.
+
+**Test stack strategy:** The tests spin up a dedicated docker-compose stack (`docker-compose.test.yml`) with an isolated test database. Each run: start → migrate → seed → tests → teardown. Tests never run against the dev database.
+
+---
+
+### Task 30: Playwright scaffold + test stack
+
+**Files:**
+- Create: `e2e/package.json`
+- Create: `e2e/playwright.config.ts`
+- Create: `e2e/.gitignore`
+- Create: `docker-compose.test.yml`
+- Create: `e2e/README.md`
+
+- [ ] **Step 1: Initialize Playwright project**
+
+Run from repo root:
+```bash
+mkdir -p e2e
+cd e2e
+npm init -y
+npm install --save-dev @playwright/test typescript @types/node
+npx playwright install --with-deps chromium
+```
+
+- [ ] **Step 2: Create Playwright config**
+
+Create `e2e/playwright.config.ts`:
+```ts
+import { defineConfig, devices } from '@playwright/test';
+
+export default defineConfig({
+  testDir: './tests',
+  fullyParallel: false,
+  forbidOnly: !!process.env.CI,
+  retries: process.env.CI ? 2 : 0,
+  workers: 1,
+  reporter: process.env.CI ? 'github' : 'list',
+  timeout: 60_000,
+  expect: { timeout: 10_000 },
+  globalSetup: './globalSetup.ts',
+  globalTeardown: './globalTeardown.ts',
+  use: {
+    baseURL: process.env.E2E_BASE_URL || 'http://localhost:5174',
+    trace: 'retain-on-failure',
+    screenshot: 'only-on-failure',
+    video: 'retain-on-failure',
+  },
+  projects: [
+    { name: 'chromium', use: { ...devices['Desktop Chrome'] } },
+  ],
+});
+```
+
+- [ ] **Step 3: Create test docker-compose stack**
+
+Create `docker-compose.test.yml` (at repo root):
+```yaml
+services:
+  db-test:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: qualpay
+      POSTGRES_PASSWORD: qualpay123
+      POSTGRES_DB: qualpay_test
+    ports: ["55432:5432"]
+    tmpfs: ["/var/lib/postgresql/data"]  # ephemeral — no persistence between runs
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U qualpay -d qualpay_test"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  backend-test:
+    build: ./backend
+    environment:
+      DB_HOST: db-test
+      DB_PORT: 5432
+      DB_USER: qualpay
+      DB_PASSWORD: qualpay123
+      DB_NAME: qualpay_test
+      PORT: 3001
+      JWT_SECRET: e2e-test-secret
+      SUPER_ADMIN_EMAIL: superadmin@e2e.local
+      SUPER_ADMIN_PASSWORD: E2eSuper123!
+      SHOPKIRAANA_OWNER_EMAIL: owner@shopkiraana.e2e
+      SHOPKIRAANA_OWNER_PASSWORD: E2eOwner123!
+    ports: ["53001:3001"]
+    depends_on:
+      db-test:
+        condition: service_healthy
+
+  frontend-test:
+    build: ./frontend
+    environment:
+      VITE_API_BASE: http://localhost:53001/api
+    ports: ["55174:80"]
+    depends_on:
+      - backend-test
+```
+
+- [ ] **Step 4: Add scripts to e2e/package.json**
+
+Edit `e2e/package.json` so `scripts` contains:
+```json
+"scripts": {
+  "test": "playwright test",
+  "test:ui": "playwright test --ui",
+  "test:headed": "playwright test --headed",
+  "stack:up": "docker-compose -f ../docker-compose.test.yml up -d --build",
+  "stack:down": "docker-compose -f ../docker-compose.test.yml down -v",
+  "stack:logs": "docker-compose -f ../docker-compose.test.yml logs -f"
+}
+```
+
+- [ ] **Step 5: Create .gitignore**
+
+Create `e2e/.gitignore`:
+```
+node_modules/
+test-results/
+playwright-report/
+blob-report/
+.env.local
+```
+
+- [ ] **Step 6: Create README**
+
+Create `e2e/README.md`:
+```markdown
+# E2E Tests
+
+Playwright end-to-end tests for the multi-tenant QualPay stack.
+
+## Run
+
+```bash
+cd e2e
+npm run stack:up      # spin up isolated test DB + backend + frontend (ports 53001/55174)
+npm test              # run Playwright suite
+npm run stack:down    # teardown
+```
+
+## Structure
+
+- `playwright.config.ts` — Playwright configuration
+- `globalSetup.ts` — starts the stack, runs migration, seeds fixtures via API
+- `globalTeardown.ts` — tears down the stack
+- `tests/` — `.spec.ts` test files
+- `fixtures/` — shared helpers (login, API calls, data setup)
+
+## Test stack
+
+A dedicated docker-compose stack (`../docker-compose.test.yml`) with an ephemeral tmpfs-backed Postgres — no persistence between runs, fully isolated from dev.
+```
+
+- [ ] **Step 7: Commit**
+
+```bash
+git add e2e/ docker-compose.test.yml
+git commit -m "chore(e2e): scaffold Playwright test stack and config"
+```
+
+---
+
+### Task 31: globalSetup + fixtures
+
+**Files:**
+- Create: `e2e/globalSetup.ts`
+- Create: `e2e/globalTeardown.ts`
+- Create: `e2e/fixtures/api.ts`
+- Create: `e2e/fixtures/auth.ts`
+- Create: `e2e/tsconfig.json`
+
+**Why:** Before any test runs, we need deterministic state: test DB migrated, Super Admin created, ShopKiraana tenant populated, a second Test Cafe tenant provisioned. `globalSetup` does this once per run via API calls.
+
+- [ ] **Step 1: Create tsconfig**
+
+Create `e2e/tsconfig.json`:
+```json
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "commonjs",
+    "strict": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "types": ["node"]
+  },
+  "include": ["**/*.ts"]
+}
+```
+
+- [ ] **Step 2: Create api fixture**
+
+Create `e2e/fixtures/api.ts`:
+```ts
+const API = process.env.E2E_API_BASE || 'http://localhost:53001/api';
+
+export async function login(email: string, password: string) {
+  const res = await fetch(`${API}/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email, password }),
+  });
+  if (!res.ok) throw new Error(`login failed: ${res.status} ${await res.text()}`);
+  return res.json();
+}
+
+export async function adminCreateTenant(token: string, body: any) {
+  const res = await fetch(`${API}/admin/tenants`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) throw new Error(`create tenant failed: ${res.status} ${await res.text()}`);
+  return res.json();
+}
+
+export async function adminCreateUser(token: string, body: any) {
+  const res = await fetch(`${API}/admin/users`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) throw new Error(`create user failed: ${res.status} ${await res.text()}`);
+  return res.json();
+}
+
+export async function waitForHealth(maxMs = 120_000): Promise<void> {
+  const start = Date.now();
+  while (Date.now() - start < maxMs) {
+    try {
+      const res = await fetch(`${API}/health`);
+      if (res.ok) return;
+    } catch {}
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+  throw new Error('backend did not become healthy within timeout');
+}
+```
+
+- [ ] **Step 3: Create auth fixture (browser-side)**
+
+Create `e2e/fixtures/auth.ts`:
+```ts
+import { Page, expect } from '@playwright/test';
+
+export async function uiLogin(page: Page, email: string, password: string) {
+  await page.goto('/login');
+  await page.getByLabel('Email').fill(email);
+  await page.getByLabel('Password').fill(password);
+  await page.getByRole('button', { name: /sign in/i }).click();
+}
+
+export async function uiLogout(page: Page) {
+  // Clear localStorage to simulate logout (adjust once a logout button exists)
+  await page.evaluate(() => {
+    localStorage.removeItem('qualpay_jwt');
+    localStorage.removeItem('qualpay_user');
+    localStorage.removeItem('qualpay_tenant');
+  });
+  await page.goto('/login');
+}
+
+export const USERS = {
+  superAdmin: { email: 'superadmin@e2e.local', password: 'E2eSuper123!' },
+  shopKiraanaOwner: { email: 'owner@shopkiraana.e2e', password: 'E2eOwner123!' },
+  testCafeOwner: { email: 'owner@testcafe.e2e', password: 'E2eCafe123!' },
+};
+```
+
+- [ ] **Step 4: Create globalSetup**
+
+Create `e2e/globalSetup.ts`:
+```ts
+import { execFileSync } from 'child_process';
+import path from 'path';
+import { waitForHealth, login, adminCreateTenant } from './fixtures/api';
+import { USERS } from './fixtures/auth';
+
+const COMPOSE_FILE = path.resolve(__dirname, '..', 'docker-compose.test.yml');
+
+async function run() {
+  console.log('[e2e] starting test stack…');
+  execFileSync('docker-compose', ['-f', COMPOSE_FILE, 'up', '-d', '--build'], { stdio: 'inherit' });
+
+  console.log('[e2e] waiting for backend health…');
+  await waitForHealth();
+
+  console.log('[e2e] running migration inside backend container…');
+  execFileSync('docker-compose', ['-f', COMPOSE_FILE, 'exec', '-T', 'backend-test', 'npm', 'run', 'migrate:multi-tenant'], { stdio: 'inherit' });
+
+  console.log('[e2e] backend ready; provisioning Test Cafe tenant…');
+  const superAdminLogin = await login(USERS.superAdmin.email, USERS.superAdmin.password);
+  await adminCreateTenant(superAdminLogin.token, {
+    name: 'Test Cafe',
+    businessType: 'cafe',
+    currency: 'USD',
+    timezone: 'UTC',
+    ownerEmail: USERS.testCafeOwner.email,
+    ownerPassword: USERS.testCafeOwner.password,
+    ownerFullName: 'Test Cafe Owner',
+  });
+
+  console.log('[e2e] setup complete.');
+}
+
+export default run;
+```
+
+- [ ] **Step 5: Create globalTeardown**
+
+Create `e2e/globalTeardown.ts`:
+```ts
+import { execFileSync } from 'child_process';
+import path from 'path';
+
+const COMPOSE_FILE = path.resolve(__dirname, '..', 'docker-compose.test.yml');
+
+async function run() {
+  if (process.env.E2E_KEEP_STACK === '1') {
+    console.log('[e2e] keeping stack alive (E2E_KEEP_STACK=1)');
+    return;
+  }
+  console.log('[e2e] tearing down test stack…');
+  execFileSync('docker-compose', ['-f', COMPOSE_FILE, 'down', '-v'], { stdio: 'inherit' });
+}
+
+export default run;
+```
+
+- [ ] **Step 6: Verify setup parses**
+
+Run: `cd e2e && npx tsc --noEmit`
+Expected: exits 0 with no errors.
+
+- [ ] **Step 7: Commit**
+
+```bash
+git add e2e/
+git commit -m "chore(e2e): globalSetup/teardown and shared fixtures"
+```
+
+---
+
+### Task 32: Auth flow E2E tests
+
+**Files:**
+- Create: `e2e/tests/auth.spec.ts`
+
+- [ ] **Step 1: Write auth test**
+
+Create `e2e/tests/auth.spec.ts`:
+```ts
+import { test, expect } from '@playwright/test';
+import { uiLogin, USERS } from '../fixtures/auth';
+
+test.describe('auth flow', () => {
+  test('single-tenant owner logs in and lands on dashboard', async ({ page }) => {
+    await uiLogin(page, USERS.shopKiraanaOwner.email, USERS.shopKiraanaOwner.password);
+    await expect(page).not.toHaveURL(/\/login/);
+    await expect(page).not.toHaveURL(/\/select-tenant/);
+  });
+
+  test('super admin logs in and lands on tenant picker', async ({ page }) => {
+    await uiLogin(page, USERS.superAdmin.email, USERS.superAdmin.password);
+    await expect(page).toHaveURL(/\/select-tenant/);
+    await expect(page.getByText('ShopKiraana LLC')).toBeVisible();
+    await expect(page.getByText('Test Cafe')).toBeVisible();
+  });
+
+  test('wrong password shows error, stays on login', async ({ page }) => {
+    await uiLogin(page, USERS.shopKiraanaOwner.email, 'wrong-password');
+    await expect(page.getByRole('alert')).toContainText(/invalid credentials/i);
+    await expect(page).toHaveURL(/\/login/);
+  });
+
+  test('unknown email shows error, does not leak existence', async ({ page }) => {
+    await uiLogin(page, 'nobody@example.com', 'anything');
+    await expect(page.getByRole('alert')).toContainText(/invalid credentials/i);
+  });
+});
+```
+
+- [ ] **Step 2: Run the test**
+
+Run from `e2e/`:
+```bash
+npm test -- tests/auth.spec.ts
+```
+Expected: 4 tests pass.
+
+- [ ] **Step 3: Commit**
+
+```bash
+git add e2e/tests/auth.spec.ts
+git commit -m "test(e2e): auth flow (login, tenant picker, error paths)"
+```
+
+---
+
+### Task 33: ShopKiraana data preservation E2E test
+
+**Files:**
+- Create: `e2e/tests/dataPreservation.spec.ts`
+
+**Why:** The single most important E2E test — proves the migration preserved all existing data and the owner can use the app exactly as before.
+
+- [ ] **Step 1: Capture pre-migration row counts (one-time reference)**
+
+This test compares the UI-visible row counts against known values. If your dev DB has specific seeded counts, hard-code them here; otherwise fetch them via API at setup time.
+
+Create `e2e/tests/dataPreservation.spec.ts`:
+```ts
+import { test, expect } from '@playwright/test';
+import { uiLogin, USERS } from '../fixtures/auth';
+import { login } from '../fixtures/api';
+
+test.describe('ShopKiraana data preservation', () => {
+  test.beforeAll(async () => {
+    // Sanity: the owner can authenticate
+    await login(USERS.shopKiraanaOwner.email, USERS.shopKiraanaOwner.password);
+  });
+
+  test('Employees screen shows migrated employee records', async ({ page, request }) => {
+    // Baseline via API
+    const auth = await login(USERS.shopKiraanaOwner.email, USERS.shopKiraanaOwner.password);
+    const apiRes = await request.get('http://localhost:53001/api/employees', {
+      headers: { Authorization: `Bearer ${auth.token}` },
+    });
+    const employees = await apiRes.json();
+    expect(employees.length).toBeGreaterThan(0);
+
+    // UI should render at least the same count
+    await uiLogin(page, USERS.shopKiraanaOwner.email, USERS.shopKiraanaOwner.password);
+    await page.goto('/employees');
+    // Wait for the table to populate — adapt selector once the screen is rebuilt in Phase 10/11
+    await expect(page.locator('table tbody tr, [data-testid="employee-row"]').first()).toBeVisible({ timeout: 15_000 });
+    const uiRows = await page.locator('table tbody tr, [data-testid="employee-row"]').count();
+    expect(uiRows).toBeGreaterThanOrEqual(employees.length);
+  });
+
+  test('Shifts, Purchases, and Invoice History screens render without error', async ({ page }) => {
+    await uiLogin(page, USERS.shopKiraanaOwner.email, USERS.shopKiraanaOwner.password);
+    for (const route of ['/shifts', '/purchases', '/invoice-history']) {
+      await page.goto(route);
+      // No error screen, no "Not found", no unauthorized redirect
+      await expect(page).toHaveURL(new RegExp(route.replace('/', '\\/')));
+      await expect(page.getByText(/not found/i)).not.toBeVisible();
+      await expect(page.getByText(/unauthorized/i)).not.toBeVisible();
+    }
+  });
+});
+```
+
+- [ ] **Step 2: Run the test**
+
+Run from `e2e/`: `npm test -- tests/dataPreservation.spec.ts`
+Expected: 2 tests pass.
+
+- [ ] **Step 3: Commit**
+
+```bash
+git add e2e/tests/dataPreservation.spec.ts
+git commit -m "test(e2e): ShopKiraana data preservation (existing rows survive migration)"
+```
+
+---
+
+### Task 34: Super Admin provisioning E2E test
+
+**Files:**
+- Create: `e2e/tests/superAdmin.spec.ts`
+
+- [ ] **Step 1: Write the test**
+
+Create `e2e/tests/superAdmin.spec.ts`:
+```ts
+import { test, expect } from '@playwright/test';
+import { uiLogin, USERS } from '../fixtures/auth';
+
+test.describe('super admin provisioning', () => {
+  test('super admin can provision a new tenant via back-office', async ({ page }) => {
+    await uiLogin(page, USERS.superAdmin.email, USERS.superAdmin.password);
+    await expect(page).toHaveURL(/\/select-tenant/);
+
+    await page.goto('/admin/tenants');
+    await expect(page.getByRole('heading', { name: /tenants/i })).toBeVisible();
+    await expect(page.getByText('ShopKiraana LLC')).toBeVisible();
+    await expect(page.getByText('Test Cafe')).toBeVisible();
+
+    const uniqueName = `Bistro ${Date.now()}`;
+    await page.getByPlaceholder(/name \(e\.g\./i).fill(uniqueName);
+    await page.getByPlaceholder(/business type/i).fill('bistro');
+    await page.getByPlaceholder(/initial owner full name/i).fill('Bistro Owner');
+    await page.getByPlaceholder(/initial owner email/i).fill(`owner-${Date.now()}@bistro.e2e`);
+    await page.getByPlaceholder(/initial owner password/i).fill('BistroPass123!');
+    await page.getByRole('button', { name: /create tenant/i }).click();
+
+    await expect(page.getByText(uniqueName)).toBeVisible();
+  });
+
+  test('super admin can create a user and assign memberships', async ({ page }) => {
+    await uiLogin(page, USERS.superAdmin.email, USERS.superAdmin.password);
+    await page.goto('/admin/users');
+    await expect(page.getByRole('heading', { name: /users/i })).toBeVisible();
+
+    const email = `manager-${Date.now()}@testcafe.e2e`;
+    await page.getByPlaceholder(/full name/i).fill('Test Manager');
+    await page.getByPlaceholder(/email/i).fill(email);
+    await page.getByPlaceholder(/password/i).fill('Manager123!');
+    await page.getByLabel(/Test Cafe/i).check();
+    await page.getByRole('button', { name: /create user/i }).click();
+
+    await expect(page.getByText(email)).toBeVisible();
+  });
+});
+```
+
+- [ ] **Step 2: Run**
+
+Run: `cd e2e && npm test -- tests/superAdmin.spec.ts`
+Expected: 2 tests pass.
+
+- [ ] **Step 3: Commit**
+
+```bash
+git add e2e/tests/superAdmin.spec.ts
+git commit -m "test(e2e): super admin tenant + user provisioning"
+```
+
+---
+
+### Task 35: Cross-tenant UI isolation E2E test
+
+**Files:**
+- Create: `e2e/tests/crossTenantIsolation.spec.ts`
+
+**Why:** Highest-value security test at the UI layer. If this passes, multi-tenant isolation works end-to-end.
+
+- [ ] **Step 1: Write the test**
+
+Create `e2e/tests/crossTenantIsolation.spec.ts`:
+```ts
+import { test, expect } from '@playwright/test';
+import { uiLogin, USERS, uiLogout } from '../fixtures/auth';
+import { login } from '../fixtures/api';
+
+const API = 'http://localhost:53001/api';
+
+async function apiCreateEmployee(token: string, name: string) {
+  const res = await fetch(`${API}/employees`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ name, department: 'e2e', designation: 'e2e', type: 'hourly', rate: 1, frequency: 'hourly' }),
+  });
+  if (!res.ok) throw new Error(`create employee failed: ${res.status} ${await res.text()}`);
+  return res.json();
+}
+
+test.describe.serial('cross-tenant isolation at UI level', () => {
+  let aliceName: string;
+  let bobName: string;
+
+  test.beforeAll(async () => {
+    aliceName = `ALICE-${Date.now()}`;
+    bobName = `BOB-${Date.now()}`;
+
+    const shopKiraana = await login(USERS.shopKiraanaOwner.email, USERS.shopKiraanaOwner.password);
+    await apiCreateEmployee(shopKiraana.token, aliceName);
+
+    const testCafe = await login(USERS.testCafeOwner.email, USERS.testCafeOwner.password);
+    await apiCreateEmployee(testCafe.token, bobName);
+  });
+
+  test('ShopKiraana owner sees ALICE but NOT BOB', async ({ page }) => {
+    await uiLogin(page, USERS.shopKiraanaOwner.email, USERS.shopKiraanaOwner.password);
+    await page.goto('/employees');
+    await expect(page.getByText(aliceName)).toBeVisible();
+    await expect(page.getByText(bobName)).not.toBeVisible();
+  });
+
+  test('Test Cafe owner sees BOB but NOT ALICE', async ({ page }) => {
+    await uiLogin(page, USERS.testCafeOwner.email, USERS.testCafeOwner.password);
+    await page.goto('/employees');
+    await expect(page.getByText(bobName)).toBeVisible();
+    await expect(page.getByText(aliceName)).not.toBeVisible();
+  });
+
+  test('Super Admin switching tenants reveals correct data', async ({ page }) => {
+    await uiLogin(page, USERS.superAdmin.email, USERS.superAdmin.password);
+    // From tenant picker, pick ShopKiraana
+    await page.getByRole('button', { name: /ShopKiraana LLC/i }).click();
+    await page.goto('/employees');
+    await expect(page.getByText(aliceName)).toBeVisible();
+    await expect(page.getByText(bobName)).not.toBeVisible();
+
+    // Switch via dropdown to Test Cafe
+    const switcher = page.getByLabel(/active tenant/i);
+    await switcher.selectOption({ label: 'Test Cafe' });
+    // App reloads on switch (per TenantSwitcher impl)
+    await page.waitForURL(/\/(employees|)/);
+    await page.goto('/employees');
+    await expect(page.getByText(bobName)).toBeVisible();
+    await expect(page.getByText(aliceName)).not.toBeVisible();
+  });
+
+  test('Direct URL access to cross-tenant resource returns 404', async ({ page, request }) => {
+    // Get a ShopKiraana employee ID
+    const shopKiraana = await login(USERS.shopKiraanaOwner.email, USERS.shopKiraanaOwner.password);
+    const empRes = await request.get(`${API}/employees`, {
+      headers: { Authorization: `Bearer ${shopKiraana.token}` },
+    });
+    const employees = await empRes.json();
+    const aliceId = employees.find((e: any) => e.name === aliceName)?.id;
+    expect(aliceId).toBeTruthy();
+
+    // Try to fetch it as Test Cafe owner — should 404 (not leak existence via 403)
+    const testCafe = await login(USERS.testCafeOwner.email, USERS.testCafeOwner.password);
+    const crossRes = await request.get(`${API}/employees/${aliceId}`, {
+      headers: { Authorization: `Bearer ${testCafe.token}` },
+    });
+    expect(crossRes.status()).toBe(404);
+  });
+});
+```
+
+- [ ] **Step 2: Run**
+
+Run: `cd e2e && npm test -- tests/crossTenantIsolation.spec.ts`
+Expected: 4 tests pass.
+
+- [ ] **Step 3: Commit**
+
+```bash
+git add e2e/tests/crossTenantIsolation.spec.ts
+git commit -m "test(e2e): cross-tenant UI isolation (the critical security test)"
+```
+
+---
+
+### Task 36: Existing features regression suite
+
+**Files:**
+- Create: `e2e/tests/regressionExistingFeatures.spec.ts`
+
+**Why:** Broad sweep to catch any route/screen that was silently broken by the `withTx` threading in Task 17 or the middleware changes. Not exhaustive assertions — just "page loads and shows data, no console errors, no unauthorized redirect".
+
+- [ ] **Step 1: Write the test**
+
+Create `e2e/tests/regressionExistingFeatures.spec.ts`:
+```ts
+import { test, expect } from '@playwright/test';
+import { uiLogin, USERS } from '../fixtures/auth';
+
+const ROUTES = [
+  '/',                    // AdminDashboard or similar
+  '/employees',
+  '/shifts',
+  '/time-tracking',
+  '/payroll',
+  '/reports',
+  '/inventory',
+  '/purchases',
+  '/invoice-history',
+  '/roles',
+  '/settings',
+];
+
+test.describe('existing features regression', () => {
+  for (const route of ROUTES) {
+    test(`screen renders without error: ${route}`, async ({ page }) => {
+      const consoleErrors: string[] = [];
+      page.on('console', (msg) => {
+        if (msg.type() === 'error') consoleErrors.push(msg.text());
+      });
+      page.on('pageerror', (err) => consoleErrors.push(err.message));
+
+      await uiLogin(page, USERS.shopKiraanaOwner.email, USERS.shopKiraanaOwner.password);
+      await page.goto(route);
+
+      // No redirect to login
+      await expect(page).not.toHaveURL(/\/login/);
+      // No error markers in the UI
+      await expect(page.getByText(/something went wrong|internal server error|unauthorized|not found/i)).not.toBeVisible();
+      // No console errors other than benign noise (adjust filter if needed)
+      const fatalErrors = consoleErrors.filter((e) => !/favicon|sourcemap/i.test(e));
+      expect(fatalErrors, `console errors on ${route}: ${fatalErrors.join('\n')}`).toHaveLength(0);
+    });
+  }
+});
+```
+
+- [ ] **Step 2: Run**
+
+Run: `cd e2e && npm test -- tests/regressionExistingFeatures.spec.ts`
+Expected: all routes in the list pass. Adjust `ROUTES` list if some paths don't exist in this app — the goal is "every existing screen loads for the ShopKiraana owner".
+
+- [ ] **Step 3: Commit**
+
+```bash
+git add e2e/tests/regressionExistingFeatures.spec.ts
+git commit -m "test(e2e): regression suite across all existing screens"
+```
+
+---
+
+### Task 37: Run the full Playwright suite end-to-end
+
+**Files:** none (operational)
+
+- [ ] **Step 1: Stand up stack and run full suite**
+
+Run from `e2e/`:
+```bash
+npm run stack:up
+npm test
+```
+Expected: all tests from Tasks 32–36 pass.
+
+- [ ] **Step 2: Review Playwright HTML report**
+
+Run: `cd e2e && npx playwright show-report`
+Scan for any failures, flaky tests, or slow tests. Fix flakiness by adding deterministic waits or adjusting selectors.
+
+- [ ] **Step 3: Tear down**
+
+Run: `cd e2e && npm run stack:down`
+
+- [ ] **Step 4: Commit any fixes**
+
+If you had to adjust selectors or timing, commit those changes:
+```bash
+git add e2e/
+git commit -m "fix(e2e): stabilize selectors / timing in Playwright suite"
+```
+
+---
+
+### Task 38: Agent-driven Playwright MCP exploratory run
+
+**Files:**
+- Create: `e2e/EXPLORATORY-RUN-NOTES.md`
+
+**Why:** Durable .spec.ts files can only assert what you thought to check. A live agent-driven run through the app with Playwright MCP catches things the deterministic suite misses: visual glitches, dead-end flows, confusing empty states, unexpected reloads, race conditions that don't reproduce reliably.
+
+- [ ] **Step 1: Stand up a persistent test stack**
+
+Run: `cd e2e && E2E_KEEP_STACK=1 npm run stack:up` (or `npm run stack:up` standalone — doesn't need teardown for this task).
+
+- [ ] **Step 2: Run agent-driven exploratory flow**
+
+Using the Playwright MCP server, drive through these flows manually and record observations:
+1. Sign in as ShopKiraana owner → visit Employees, Shifts, Time Tracking, Payroll, Reports, Inventory, Purchases, Invoice History, Roles, Settings
+2. Log out, sign in as Super Admin → browse to `/admin/tenants`, `/admin/users`
+3. Provision a new test tenant via the back-office form
+4. Sign out, sign in as the new tenant's owner → verify empty state is sensible (no ShopKiraana data leaks)
+5. Sign in as Super Admin again → switch between tenants using the dropdown, confirm data changes
+6. Suspend a tenant via API (or back-office if implemented), verify that tenant's owner can no longer log in
+
+- [ ] **Step 3: Record findings**
+
+Create `e2e/EXPLORATORY-RUN-NOTES.md` with:
+- Date of run
+- Platform (browser version, OS)
+- For each flow: what worked, what didn't, any surprising behavior, screenshots if helpful
+- A summary: "release-ready" or "issues found — see below"
+
+- [ ] **Step 4: File follow-up issues for anything broken**
+
+If the exploratory run surfaced issues, they go in the PR description or separate tickets — do NOT block merge on cosmetic issues, but DO block on correctness/security issues (e.g., cross-tenant data leaking anywhere).
+
+- [ ] **Step 5: Commit notes**
+
+```bash
+git add e2e/EXPLORATORY-RUN-NOTES.md
+git commit -m "docs(e2e): exploratory run notes from agent-driven Playwright MCP session"
+```
+
+---
+
 ## Spec Coverage
 
 | Spec section | Tasks that implement it |
@@ -2804,8 +3591,10 @@ Capture the output in the PR description as evidence.
 | §6 Migration to ShopKiraana LLC | Tasks 13, 14 |
 | §7 Backend changes | Tasks 1–19 |
 | §8 Frontend changes | Tasks 20–28 |
-| §9 Testing strategy | Tasks 2, 3, 4, 10, 11, 12, 15, 18, 19 |
-| §10 Rollout sequence | Task 14 (dev run), Task 29 (smoke test) |
+| §9 Testing strategy — unit + integration | Tasks 2, 3, 4, 10, 11, 12, 15, 18, 19 |
+| §9 Testing strategy — Playwright E2E | Tasks 30–37 |
+| §9 Testing strategy — agent-driven exploratory | Task 38 |
+| §10 Rollout sequence | Task 14 (dev run), Task 29 (smoke test), Task 37 (full E2E) |
 
 ## Notes for the Implementing Engineer
 
