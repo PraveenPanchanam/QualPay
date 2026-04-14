@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const crypto = require('crypto');
 const { TenantSetting } = require('../models');
+const { withTx } = require('../utils/withTx');
 
 // Encryption helpers
 const ENCRYPTION_KEY = (process.env.SETTINGS_ENCRYPTION_KEY || 'qualpay-default-encryption-key-32!').slice(0, 32);
@@ -34,7 +35,9 @@ function maskValue(val) {
 router.get('/', async (req, res) => {
   try {
     const tenantId = 1; // hardcoded for now
-    const settings = await TenantSetting.findAll({ where: { tenantId } });
+    const settings = await withTx(req, (tx) =>
+      TenantSetting.findAll({ where: { tenantId }, transaction: tx })
+    );
 
     const result = settings.map((s) => {
       const plain = s.toJSON();
@@ -60,9 +63,12 @@ router.get('/', async (req, res) => {
 router.get('/:key', async (req, res) => {
   try {
     const tenantId = 1;
-    const setting = await TenantSetting.findOne({
-      where: { tenantId, key: req.params.key },
-    });
+    const setting = await withTx(req, (tx) =>
+      TenantSetting.findOne({
+        where: { tenantId, key: req.params.key },
+        transaction: tx,
+      })
+    );
 
     if (!setting) {
       return res.status(404).json({ error: 'Setting not found' });
@@ -99,16 +105,20 @@ router.put('/:key', async (req, res) => {
       storedValue = encrypt(value);
     }
 
-    const [setting, created] = await TenantSetting.findOrCreate({
-      where: { tenantId, key },
-      defaults: { value: storedValue, isSensitive: sensitive },
-    });
+    const setting = await withTx(req, async (tx) => {
+      const [found, created] = await TenantSetting.findOrCreate({
+        where: { tenantId, key },
+        defaults: { value: storedValue, isSensitive: sensitive },
+        transaction: tx,
+      });
 
-    if (!created) {
-      setting.value = storedValue;
-      setting.isSensitive = sensitive;
-      await setting.save();
-    }
+      if (!created) {
+        found.value = storedValue;
+        found.isSensitive = sensitive;
+        await found.save({ transaction: tx });
+      }
+      return found;
+    });
 
     // Return masked value for sensitive settings
     const plain = setting.toJSON();
@@ -127,9 +137,12 @@ router.put('/:key', async (req, res) => {
 router.delete('/:key', async (req, res) => {
   try {
     const tenantId = 1;
-    const deleted = await TenantSetting.destroy({
-      where: { tenantId, key: req.params.key },
-    });
+    const deleted = await withTx(req, (tx) =>
+      TenantSetting.destroy({
+        where: { tenantId, key: req.params.key },
+        transaction: tx,
+      })
+    );
 
     if (!deleted) {
       return res.status(404).json({ error: 'Setting not found' });
@@ -149,9 +162,12 @@ router.post('/test-api-key', async (req, res) => {
 
     // If no key provided, read from stored setting
     if (!apiKey) {
-      const setting = await TenantSetting.findOne({
-        where: { tenantId: 1, key: 'anthropic_api_key' },
-      });
+      const setting = await withTx(req, (tx) =>
+        TenantSetting.findOne({
+          where: { tenantId: 1, key: 'anthropic_api_key' },
+          transaction: tx,
+        })
+      );
 
       if (setting && setting.value) {
         try {

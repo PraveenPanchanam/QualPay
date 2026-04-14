@@ -36,10 +36,11 @@ function metadataScore(item) {
  * Find duplicate groups among all catalog items for a tenant.
  * Returns an array of groups, each group is an array of item instances.
  */
-async function findDuplicateGroups(tenantId = 1) {
+async function findDuplicateGroups(tenantId = 1, tx) {
   const allItems = await ItemCatalog.findAll({
     where: { tenantId },
     order: [['id', 'ASC']],
+    transaction: tx,
   });
 
   // Track which item IDs have already been assigned to a group
@@ -164,9 +165,10 @@ async function findDuplicateGroups(tenantId = 1) {
 /**
  * Recalculate cost tracking fields for an item from all its purchase_items.
  */
-async function recalcCostFields(itemId) {
+async function recalcCostFields(itemId, tx) {
   const purchaseItems = await PurchaseItem.findAll({
     where: { itemId },
+    transaction: tx,
   });
 
   if (purchaseItems.length === 0) return {};
@@ -193,6 +195,7 @@ async function recalcCostFields(itemId) {
     const latestPurchase = await Purchase.findOne({
       where: { id: purchaseIds },
       order: [['date', 'DESC']],
+      transaction: tx,
     });
     if (latestPurchase) {
       lastDate = latestPurchase.date;
@@ -215,28 +218,78 @@ async function recalcCostFields(itemId) {
 }
 
 /**
- * Deduplicate the entire item catalog for a tenant.
- * Finds duplicate groups, merges metadata, reassigns purchase_items, and deletes dupes.
+ * PREVIEW duplicates — finds groups but does NOT delete anything.
+ * Returns proposed merge groups for admin review.
  */
-async function deduplicateItems(tenantId = 1) {
-  const totalBefore = await ItemCatalog.count({ where: { tenantId } });
-  const groups = await findDuplicateGroups(tenantId);
+async function previewDuplicates(tenantId = 1, tx) {
+  const totalItems = await ItemCatalog.count({ where: { tenantId }, transaction: tx });
+  const groups = await findDuplicateGroups(tenantId, tx);
 
-  if (groups.length === 0) {
+  const proposals = groups.map((group, idx) => {
+    const { items, reason } = group;
+    const sorted = [...items].sort((a, b) => {
+      const diff = metadataScore(b) - metadataScore(a);
+      if (diff !== 0) return diff;
+      return a.id - b.id;
+    });
+    const primary = sorted[0];
+    const duplicates = sorted.slice(1);
+
     return {
-      totalBefore,
-      totalAfter: totalBefore,
-      merged: 0,
-      groups: [],
+      groupId: idx,
+      reason,
+      primary: {
+        id: primary.id,
+        name: primary.name,
+        description: primary.description,
+        brand: primary.brand,
+        upc: primary.upc,
+        sku: primary.sku,
+        category: primary.category,
+        defaultSize: primary.defaultSize,
+        metadataScore: metadataScore(primary),
+      },
+      duplicates: duplicates.map(d => ({
+        id: d.id,
+        name: d.name,
+        description: d.description,
+        brand: d.brand,
+        upc: d.upc,
+        sku: d.sku,
+        category: d.category,
+        defaultSize: d.defaultSize,
+        metadataScore: metadataScore(d),
+      })),
     };
-  }
+  });
 
+  return {
+    totalItems,
+    duplicateGroups: proposals.length,
+    totalDuplicates: proposals.reduce((s, p) => s + p.duplicates.length, 0),
+    proposals,
+  };
+}
+
+/**
+ * APPLY merge for specific approved groups.
+ * Only merges the group IDs the admin approved — does NOT touch unapproved groups.
+ *
+ * @param {number[]} approvedGroupIds — array of groupId values from previewDuplicates
+ * @param {number} tenantId
+ * @param {Transaction} [tx] — optional request transaction
+ */
+async function applyMerge(approvedGroupIds, tenantId = 1, tx) {
+  // Re-fetch the current duplicate groups (state may have changed since preview)
+  const groups = await findDuplicateGroups(tenantId, tx);
+  const totalBefore = await ItemCatalog.count({ where: { tenantId }, transaction: tx });
   const report = [];
 
-  for (const group of groups) {
-    const { items, reason } = group;
+  for (const groupIdx of approvedGroupIds) {
+    const group = groups[groupIdx];
+    if (!group) continue;
 
-    // Pick the primary: highest metadata score, then lowest ID as tiebreaker
+    const { items, reason } = group;
     const sorted = [...items].sort((a, b) => {
       const diff = metadataScore(b) - metadataScore(a);
       if (diff !== 0) return diff;
@@ -245,7 +298,6 @@ async function deduplicateItems(tenantId = 1) {
 
     const primary = sorted[0];
     const duplicates = sorted.slice(1);
-
     if (duplicates.length === 0) continue;
 
     // Merge metadata from duplicates into primary
@@ -264,26 +316,25 @@ async function deduplicateItems(tenantId = 1) {
       }
     }
 
-    // Apply metadata updates to primary
     if (Object.keys(updates).length > 0) {
-      await primary.update(updates);
+      await primary.update(updates, { transaction: tx });
     }
 
     // Reassign all purchase_items from duplicates to primary
     const dupIds = duplicates.map(d => d.id);
     await PurchaseItem.update(
       { itemId: primary.id },
-      { where: { itemId: dupIds } }
+      { where: { itemId: dupIds }, transaction: tx }
     );
 
-    // Recalculate cost fields from merged purchase history
-    const costFields = await recalcCostFields(primary.id);
+    // Recalculate cost fields
+    const costFields = await recalcCostFields(primary.id, tx);
     if (Object.keys(costFields).length > 0) {
-      await primary.update(costFields);
+      await primary.update(costFields, { transaction: tx });
     }
 
     // Delete duplicate items
-    await ItemCatalog.destroy({ where: { id: dupIds } });
+    await ItemCatalog.destroy({ where: { id: dupIds }, transaction: tx });
 
     report.push({
       primary: { id: primary.id, name: primary.name },
@@ -292,15 +343,28 @@ async function deduplicateItems(tenantId = 1) {
     });
   }
 
-  const totalAfter = await ItemCatalog.count({ where: { tenantId } });
-  const merged = totalBefore - totalAfter;
+  const totalAfter = await ItemCatalog.count({ where: { tenantId }, transaction: tx });
 
   return {
     totalBefore,
     totalAfter,
-    merged,
+    merged: totalBefore - totalAfter,
+    approvedGroups: approvedGroupIds.length,
     groups: report,
   };
+}
+
+/**
+ * Legacy function — kept for backward compatibility.
+ * Now calls preview + apply all.
+ */
+async function deduplicateItems(tenantId = 1, tx) {
+  const preview = await previewDuplicates(tenantId, tx);
+  if (preview.proposals.length === 0) {
+    return { totalBefore: preview.totalItems, totalAfter: preview.totalItems, merged: 0, groups: [] };
+  }
+  const allGroupIds = preview.proposals.map(p => p.groupId);
+  return applyMerge(allGroupIds, tenantId, tx);
 }
 
 /**
@@ -308,15 +372,17 @@ async function deduplicateItems(tenantId = 1) {
  * Called during receipt scanning to prevent creating duplicates.
  *
  * @param {object} itemData - { name, description, brand, upc, sku }
+ * @param {Transaction} [tx] — optional request transaction
  * @returns {ItemCatalog|null} Matching catalog item, or null
  */
-async function findMatchingItem(itemData) {
+async function findMatchingItem(itemData, tx) {
   if (!itemData || !itemData.name) return null;
 
   // Priority 1: Exact UPC match (strongest signal)
   if (isValidUpc(itemData.upc)) {
     const byUpc = await ItemCatalog.findOne({
       where: { upc: String(itemData.upc).trim() },
+      transaction: tx,
     });
     if (byUpc) return byUpc;
   }
@@ -325,6 +391,7 @@ async function findMatchingItem(itemData) {
   if (itemData.sku && String(itemData.sku).trim()) {
     const bySku = await ItemCatalog.findOne({
       where: { sku: String(itemData.sku).trim() },
+      transaction: tx,
     });
     if (bySku) return bySku;
   }
@@ -336,11 +403,12 @@ async function findMatchingItem(itemData) {
       sequelize.fn('LOWER', sequelize.col('name')),
       searchName
     ),
+    transaction: tx,
   });
   if (byExactName) return byExactName;
 
   // Priority 4: Fuzzy name match — one name contains the other
-  const allItems = await ItemCatalog.findAll();
+  const allItems = await ItemCatalog.findAll({ transaction: tx });
   for (const existing of allItems) {
     const existingName = (existing.name || '').toLowerCase().trim();
     if (!existingName) continue;
@@ -359,4 +427,4 @@ async function findMatchingItem(itemData) {
   return null; // No match found
 }
 
-module.exports = { deduplicateItems, findMatchingItem };
+module.exports = { deduplicateItems, previewDuplicates, applyMerge, findMatchingItem };

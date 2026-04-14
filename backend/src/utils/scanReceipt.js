@@ -40,7 +40,7 @@ function guessCategory(itemName) {
  * @returns {object} Structured receipt data with vendor/item matches
  */
 async function scanReceiptImage(base64Data, mediaType, receiptImageUrl, options = {}) {
-  const { fileName } = options;
+  const { fileName, tx } = options;
   // Get API key
   const apiKey = await getAnthropicApiKey();
   if (!apiKey) {
@@ -52,13 +52,15 @@ async function scanReceiptImage(base64Data, mediaType, receiptImageUrl, options 
   const client = new Anthropic({ apiKey });
 
   // Build the content block based on media type
-  const promptText = `Extract ALL information from this receipt/invoice. Return ONLY a valid JSON object (no markdown, no explanation) with this exact structure:
+  const promptText = `You are an expert invoice data extractor. Extract ALL information from this receipt/invoice with HIGH ACCURACY.
+
+Return ONLY a valid JSON object (no markdown, no explanation) with this exact structure:
 {
-  "vendor": "store/vendor name",
-  "date": "YYYY-MM-DD",
+  "vendor": "store/vendor name as printed on invoice header",
+  "date": "YYYY-MM-DD (the invoice/delivery date, NOT today's date)",
   "items": [{
     "name": "short item name (e.g. Basmati Rice)",
-    "description": "full description as printed on receipt (e.g. TILDA BASMATI RICE 10LB BAG)",
+    "description": "full description EXACTLY as printed on the receipt line",
     "brand": "brand name if visible (e.g. Tilda)",
     "upc": "UPC/barcode number if visible (e.g. 012345678901)",
     "sku": "SKU/item code if visible (e.g. ITM-4523)",
@@ -74,15 +76,24 @@ async function scanReceiptImage(base64Data, mediaType, receiptImageUrl, options 
   "paymentMethod": "cash or card or null",
   "invoiceNumber": "invoice/receipt number if visible"
 }
-Rules:
-- Extract EVERY line item, do not skip any
-- "name" should be a clean, short product name suitable for a catalog
-- "description" should be the EXACT text as printed on the receipt for that item
-- Capture UPC/barcode numbers, SKU/item codes, brand names wherever visible
-- "size" is the package size (10lb, 750ml, 24oz, 6-pack, etc)
-- For quantity, default to 1 if not clear
-- For unit, guess from context (lb, kg, each, oz, case, bottle, bag, etc)
-- If a value is not visible, use null
+
+CRITICAL RULES FOR ACCURACY:
+1. Extract EVERY line item — do not skip any, including deposits, credits, returns, fees, delivery charges
+2. For each item: totalPrice = quantity × unitPrice. Verify this math is correct.
+3. Negative amounts (credits, returns, deposits returned) should have NEGATIVE totalPrice values
+4. "subtotal" = the printed subtotal on the invoice (sum before tax). If not printed, calculate it as the sum of all item totalPrice values.
+5. "tax" = the printed tax amount. Use 0 if no tax is shown.
+6. "total" = the FINAL total as printed on the invoice (the amount due/paid). This is the most important number — get it right.
+7. VERIFY: subtotal + tax should approximately equal total. If they don't match, re-check your extraction.
+8. VERIFY: the sum of all item totalPrice values should approximately equal subtotal. If they don't match, you may have missed items or gotten prices wrong.
+9. If the invoice has MULTIPLE pages, extract items from ALL pages.
+10. "vendor" = the company name from the invoice header/letterhead, NOT the customer/buyer name
+11. "date" = the invoice date or delivery date printed on the document
+12. For quantity, default to 1 if not clear
+13. For unit, guess from context (lb, kg, each, oz, case, bottle, bag, box, keg, etc)
+14. Capture UPC/barcode numbers, SKU/item codes, brand names wherever visible
+15. If a value is not visible, use null
+
 Return ONLY valid JSON.`;
 
   const isPdf = mediaType === 'application/pdf';
@@ -139,23 +150,43 @@ Return ONLY valid JSON.`;
     }
   }
 
-  // Auto-match vendor
+  // Auto-match vendor with normalized comparison
+  const normalizeVendorName = (name) => {
+    const str = typeof name === 'string' ? name : (name?.name || String(name || ''));
+    return str.toLowerCase().replace(/[^a-z0-9\s]/g, '').replace(/\s+/g, ' ').trim();
+  };
+
   let vendorResult = { id: null, name: extracted.vendor, isNew: false };
   if (extracted.vendor) {
-    const existingVendor = await Vendor.findOne({
-      where: {
-        name: { [Op.iLike]: `%${extracted.vendor}%` },
-      },
+    // Try exact iLike first
+    let existingVendor = await Vendor.findOne({
+      where: { name: { [Op.iLike]: `%${extracted.vendor}%` } },
+      transaction: tx,
     });
+
+    // If not found, try normalized comparison (strips dashes, punctuation)
+    if (!existingVendor) {
+      const normalizedNew = normalizeVendorName(extracted.vendor);
+      if (normalizedNew.length >= 3) {
+        const allVendors = await Vendor.findAll({ transaction: tx });
+        existingVendor = allVendors.find(v => {
+          const normalizedExisting = normalizeVendorName(v.name);
+          return normalizedExisting.includes(normalizedNew) || normalizedNew.includes(normalizedExisting);
+        });
+      }
+    }
 
     if (existingVendor) {
       vendorResult = { id: existingVendor.id, name: existingVendor.name, isNew: false };
     } else {
-      const newVendor = await Vendor.create({
-        name: extracted.vendor,
-        type: 'one-off',
-        tenantId: 1,
-      });
+      const newVendor = await Vendor.create(
+        {
+          name: extracted.vendor,
+          type: 'one-off',
+          tenantId: 1,
+        },
+        { transaction: tx }
+      );
       vendorResult = { id: newVendor.id, name: newVendor.name, isNew: true };
     }
   }
@@ -177,7 +208,7 @@ Return ONLY valid JSON.`;
           sku: item.sku,
           brand: item.brand,
           description: item.description,
-        });
+        }, tx);
         if (existingItem) {
           existingMatches[i] = existingItem;
         } else {
@@ -214,32 +245,35 @@ Return ONLY valid JSON.`;
           catalogResult = { id: existingMatches[i].id, isNew: false };
         } else {
           const category = categoryMap[i] || guessCategory(item.name);
-          const newItem = await ItemCatalog.create({
-            name: item.name,
-            description: item.description || null,
-            category,
-            brand: item.brand || null,
-            upc: item.upc || null,
-            sku: item.sku || null,
-            defaultUnit: item.unit || 'each',
-            defaultSize: item.size || null,
-            isNew: true,
-            tenantId: 1,
-          });
+          const newItem = await ItemCatalog.create(
+            {
+              name: item.name,
+              description: item.description || null,
+              category,
+              brand: item.brand || null,
+              upc: item.upc || null,
+              sku: item.sku || null,
+              defaultUnit: item.unit || 'each',
+              defaultSize: item.size || null,
+              isNew: true,
+              tenantId: 1,
+            },
+            { transaction: tx }
+          );
           catalogResult = { id: newItem.id, isNew: true };
         }
 
         // Update existing catalog item with new info if fields were empty
         if (catalogResult.id && !catalogResult.isNew) {
           const updates = {};
-          const existing = await ItemCatalog.findByPk(catalogResult.id);
+          const existing = await ItemCatalog.findByPk(catalogResult.id, { transaction: tx });
           if (existing) {
             if (!existing.upc && item.upc) updates.upc = item.upc;
             if (!existing.sku && item.sku) updates.sku = item.sku;
             if (!existing.brand && item.brand) updates.brand = item.brand;
             if (!existing.description && item.description) updates.description = item.description;
             if (!existing.defaultSize && item.size) updates.defaultSize = item.size;
-            if (Object.keys(updates).length > 0) await existing.update(updates);
+            if (Object.keys(updates).length > 0) await existing.update(updates, { transaction: tx });
           }
         }
       }
@@ -276,29 +310,150 @@ Return ONLY valid JSON.`;
   const validation = validateScanResult(result);
   result.validation = validation;
 
-  // If validation failed badly (score < 30) and we have a fileName hint, retry with enhanced prompt
-  if (validation.status === 'failed' && validation.score < 30 && fileName && !options._isRetry) {
-    console.log(`[Scan Validation] Score ${validation.score} for "${fileName}" — retrying with enhanced prompt`);
-    try {
-      const retryResult = await scanReceiptImageWithEnhancedPrompt(base64Data, mediaType, receiptImageUrl, fileName);
-      const retryValidation = validateScanResult(retryResult);
-      retryResult.validation = retryValidation;
+  // Smart retry: keep retrying until score reaches 100 or max retries exhausted
+  // When deferRetry is set, skip inline retries (batch mode — retries happen after all files are processed)
+  const MAX_RETRIES = 3;
+  let bestResult = result;
+  let bestValidation = validation;
 
-      // Use the retry result if it scored better
-      if (retryValidation.score > validation.score) {
-        console.log(`[Scan Validation] Retry improved score: ${validation.score} -> ${retryValidation.score}`);
-        return retryResult;
+  if (bestValidation.score < 100 && !options._isRetry && !options.deferRetry) {
+    for (let attempt = 0; attempt < MAX_RETRIES && bestValidation.score < 100; attempt++) {
+      console.log(`[Scan Validation] Score ${bestValidation.score}/100 for "${fileName || 'upload'}" (attempt ${attempt + 1}/${MAX_RETRIES}) — retrying with issue-specific prompt`);
+
+      try {
+        const issueHints = bestValidation.issues.map(i => `- ${i.message}`).join('\n');
+        const retryResult = await scanReceiptImageWithFeedback(
+          base64Data, mediaType, receiptImageUrl, fileName, issueHints, bestResult
+        );
+        const retryValidation = validateScanResult(retryResult);
+        retryResult.validation = retryValidation;
+
+        if (retryValidation.score > bestValidation.score) {
+          console.log(`[Scan Validation] Retry improved: ${bestValidation.score} -> ${retryValidation.score}`);
+          bestResult = retryResult;
+          bestValidation = retryValidation;
+        } else {
+          console.log(`[Scan Validation] Retry did not improve (${retryValidation.score} <= ${bestValidation.score}), stopping`);
+          break;
+        }
+      } catch (retryErr) {
+        console.error('[Scan Validation] Retry failed:', retryErr.message);
+        break;
       }
-    } catch (retryErr) {
-      console.error('[Scan Validation] Retry failed:', retryErr.message);
     }
   }
 
-  return result;
+  if (bestValidation.score < 100 && options.deferRetry) {
+    console.log(`[Scan Validation] Score ${bestValidation.score}/100 for "${fileName || 'upload'}" — retry deferred to post-processing`);
+  } else if (bestValidation.score >= 100) {
+    console.log(`[Scan Validation] Perfect score 100 for "${fileName || 'upload'}"`);
+  }
+
+  return bestResult;
 }
 
 /**
- * Enhanced re-scan with fileName context for retry attempts.
+ * Smart retry with specific feedback about what went wrong in the previous attempt.
+ */
+async function scanReceiptImageWithFeedback(base64Data, mediaType, receiptImageUrl, fileName, issueHints, previousResult) {
+  const apiKey = await getAnthropicApiKey();
+  if (!apiKey) throw new Error('Anthropic API key not configured.');
+
+  const Anthropic = require('@anthropic-ai/sdk');
+  const client = new Anthropic({ apiKey });
+
+  const prevTotal = previousResult?.total || 0;
+  const prevSubtotal = previousResult?.subtotal || 0;
+  const prevItemCount = previousResult?.items?.length || 0;
+  const prevVendor = previousResult?.vendor?.name || '';
+
+  const feedbackPrompt = `You previously extracted data from this invoice but there were accuracy issues:
+${issueHints}
+
+Previous extraction had: vendor="${prevVendor}", ${prevItemCount} items, subtotal=$${prevSubtotal}, total=$${prevTotal}
+${fileName ? `File name hint: "${fileName}" — this may indicate the vendor.` : ''}
+
+Please re-extract MORE CAREFULLY. Pay special attention to:
+1. The VENDOR NAME from the invoice header/letterhead
+2. The FINAL TOTAL (amount due/paid) — this is the single most important number
+3. The SUBTOTAL (sum before tax) — calculate it from items if not printed
+4. Extract ALL line items including deposits, credits, returns, fees, delivery charges
+5. For each item verify: totalPrice = quantity × unitPrice
+6. Negative amounts for credits/returns should have negative totalPrice
+
+Return ONLY a valid JSON object with this structure:
+{
+  "vendor": "vendor name from letterhead",
+  "date": "YYYY-MM-DD",
+  "items": [{"name":"","description":"","brand":null,"upc":null,"sku":null,"quantity":1,"unit":"each","size":null,"unitPrice":0.00,"totalPrice":0.00}],
+  "subtotal": 0.00,
+  "tax": 0.00,
+  "total": 0.00,
+  "paymentMethod": null,
+  "invoiceNumber": null
+}
+Return ONLY valid JSON, no markdown.`;
+
+  const isPdf = mediaType === 'application/pdf';
+  const validImageTypes = ['image/jpeg', 'image/png', 'image/gif', 'image/webp'];
+  const resolvedMediaType = isPdf ? 'application/pdf' : (validImageTypes.includes(mediaType) ? mediaType : 'image/jpeg');
+  const contentBlock = isPdf
+    ? { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: base64Data } }
+    : { type: 'image', source: { type: 'base64', media_type: resolvedMediaType, data: base64Data } };
+
+  const visionResponse = await client.messages.create({
+    model: 'claude-sonnet-4-20250514',
+    max_tokens: 16384,
+    messages: [{
+      role: 'user',
+      content: [contentBlock, { type: 'text', text: feedbackPrompt }],
+    }],
+  });
+
+  let responseText = visionResponse.content[0].text;
+  responseText = responseText.replace(/```json\s*/gi, '').replace(/```\s*/g, '').trim();
+
+  let extracted;
+  try {
+    extracted = JSON.parse(responseText);
+  } catch (parseError) {
+    let repaired = responseText.replace(/,\s*$/, '');
+    const openBraces = (repaired.match(/{/g) || []).length;
+    const closeBraces = (repaired.match(/}/g) || []).length;
+    const openBrackets = (repaired.match(/\[/g) || []).length;
+    const closeBrackets = (repaired.match(/\]/g) || []).length;
+    for (let i = 0; i < openBrackets - closeBrackets; i++) repaired += ']';
+    for (let i = 0; i < openBraces - closeBraces; i++) repaired += '}';
+    extracted = JSON.parse(repaired);
+  }
+
+  return {
+    vendor: { id: null, name: extracted.vendor || '', isNew: false },
+    date: extracted.date || null,
+    items: (extracted.items || []).map(item => ({
+      name: item.name,
+      description: item.description || null,
+      brand: item.brand || null,
+      upc: item.upc || null,
+      sku: item.sku || null,
+      size: item.size || null,
+      quantity: item.quantity || 1,
+      unit: item.unit || 'each',
+      unitPrice: item.unitPrice || 0,
+      totalPrice: item.totalPrice || 0,
+      catalogItem: { id: null, isNew: false },
+    })),
+    subtotal: extracted.subtotal || 0,
+    tax: extracted.tax || 0,
+    total: extracted.total || 0,
+    paymentMethod: extracted.paymentMethod || null,
+    invoiceNumber: extracted.invoiceNumber || null,
+    receiptImageUrl,
+  };
+}
+
+/**
+ * Legacy enhanced re-scan (kept for backward compatibility).
  */
 async function scanReceiptImageWithEnhancedPrompt(base64Data, mediaType, receiptImageUrl, fileName) {
   // Re-run scanReceiptImage but with a modified prompt approach
@@ -311,39 +466,33 @@ async function scanReceiptImageWithEnhancedPrompt(base64Data, mediaType, receipt
   const Anthropic = require('@anthropic-ai/sdk');
   const client = new Anthropic({ apiKey });
 
-  const enhancedPrompt = `The file name is: "${fileName}". This may indicate the vendor. Please extract all data carefully.
+  const enhancedPrompt = `IMPORTANT CONTEXT: The file name is "${fileName}". This may indicate the vendor name. Please use this as a hint.
 
-Extract ALL information from this receipt/invoice. Return ONLY a valid JSON object (no markdown, no explanation) with this exact structure:
+You are an expert invoice data extractor. Extract ALL information with HIGH ACCURACY.
+
+Return ONLY a valid JSON object (no markdown) with this structure:
 {
-  "vendor": "store/vendor name",
-  "date": "YYYY-MM-DD",
+  "vendor": "store/vendor name from invoice header (hint: file name is ${fileName})",
+  "date": "YYYY-MM-DD (invoice/delivery date, NOT today)",
   "items": [{
-    "name": "short item name (e.g. Basmati Rice)",
-    "description": "full description as printed on receipt",
-    "brand": "brand name if visible",
-    "upc": "UPC/barcode number if visible",
-    "sku": "SKU/item code if visible",
-    "quantity": 1,
-    "unit": "each",
-    "size": "pack size if visible",
-    "unitPrice": 0.00,
-    "totalPrice": 0.00
+    "name": "short item name", "description": "full text as printed",
+    "brand": "brand or null", "upc": "UPC or null", "sku": "SKU or null",
+    "quantity": 1, "unit": "each", "size": "pack size or null",
+    "unitPrice": 0.00, "totalPrice": 0.00
   }],
-  "subtotal": 0.00,
-  "tax": 0.00,
-  "total": 0.00,
-  "paymentMethod": "cash or card or null",
-  "invoiceNumber": "invoice/receipt number if visible"
+  "subtotal": 0.00, "tax": 0.00, "total": 0.00,
+  "paymentMethod": "cash/card/null", "invoiceNumber": "number or null"
 }
-Rules:
-- Extract EVERY line item, do not skip any
-- "name" should be a clean, short product name suitable for a catalog
-- "description" should be the EXACT text as printed on the receipt for that item
-- Capture UPC/barcode numbers, SKU/item codes, brand names wherever visible
-- "size" is the package size (10lb, 750ml, 24oz, 6-pack, etc)
-- For quantity, default to 1 if not clear
-- For unit, guess from context (lb, kg, each, oz, case, bottle, bag, etc)
-- If a value is not visible, use null
+
+CRITICAL:
+1. Extract EVERY line item including deposits, credits, returns, fees
+2. totalPrice = quantity × unitPrice — VERIFY the math
+3. Negative amounts (credits/returns) = NEGATIVE totalPrice
+4. subtotal = sum of all items (or printed subtotal). tax = printed tax. total = FINAL amount due.
+5. VERIFY: subtotal + tax ≈ total. Sum of items ≈ subtotal.
+6. vendor = company name from letterhead, NOT the buyer
+7. Extract from ALL pages if multi-page
+
 Return ONLY valid JSON.`;
 
   const isPdf = mediaType === 'application/pdf';

@@ -16,9 +16,12 @@ function decrypt(text) {
 /**
  * Returns the Anthropic API key: first checks DB (TenantSetting), then falls back to env var.
  */
-async function getAnthropicApiKey(tenantId = 1) {
+async function getAnthropicApiKey(tenantId = 1, tx) {
   const { TenantSetting } = require('../models');
-  const setting = await TenantSetting.findOne({ where: { tenantId, key: 'anthropic_api_key' } });
+  const setting = await TenantSetting.findOne({
+    where: { tenantId, key: 'anthropic_api_key' },
+    transaction: tx,
+  });
   if (setting && setting.value) {
     return decrypt(setting.value);
   }
@@ -28,9 +31,12 @@ async function getAnthropicApiKey(tenantId = 1) {
 /**
  * Returns the Google Drive API key: checks DB (TenantSetting), then falls back to env var.
  */
-async function getGoogleApiKey(tenantId = 1) {
+async function getGoogleApiKey(tenantId = 1, tx) {
   const { TenantSetting } = require('../models');
-  const setting = await TenantSetting.findOne({ where: { tenantId, key: 'google_api_key' } });
+  const setting = await TenantSetting.findOne({
+    where: { tenantId, key: 'google_api_key' },
+    transaction: tx,
+  });
   if (setting && setting.value) {
     return decrypt(setting.value);
   }
