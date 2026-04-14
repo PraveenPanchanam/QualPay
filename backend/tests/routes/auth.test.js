@@ -204,19 +204,34 @@ describe('POST /api/auth/select-tenant', () => {
     expect(res.status).toBe(401);
   });
 
-  test('404 when tenant does not exist', async () => {
-    Tenant.findByPk.mockResolvedValue(null);
+  test('404 (non-member) when tenant does not exist', async () => {
+    // Non-members never reach the Tenant.findByPk call — membership check
+    // returns null first, producing 404. Collapsing "nonexistent" and
+    // "not-a-member" into the same 404 prevents tenant-ID enumeration.
+    TenantMembership.findOne.mockResolvedValue(null);
     const token = signPreAuthToken({ userId: 'u1' });
     const res = await request(buildApp())
       .post('/api/auth/select-tenant')
       .set('Authorization', `Bearer ${token}`)
       .send({ tenantId: 'missing' });
     expect(res.status).toBe(404);
+    expect(res.body.error).toMatch(/tenant not found/i);
   });
 
-  test('403 when tenant is suspended', async () => {
-    Tenant.findByPk.mockResolvedValue({ id: 't1', name: 'A', status: 'suspended' });
+  test('404 when super admin requests a nonexistent tenant', async () => {
+    Tenant.findByPk.mockResolvedValue(null);
+    User.findByPk.mockResolvedValue({ id: 'u1', email: 'sa@e.com', fullName: 'SA', isSuperAdmin: true });
+    const authToken = signAuthToken({ userId: 'u1', tenantId: null, isSuperAdmin: true });
+    const res = await request(buildApp())
+      .post('/api/auth/select-tenant')
+      .set('Authorization', `Bearer ${authToken}`)
+      .send({ tenantId: 'missing' });
+    expect(res.status).toBe(404);
+  });
+
+  test('403 when member of a suspended tenant', async () => {
     TenantMembership.findOne.mockResolvedValue({ id: 'm1' });
+    Tenant.findByPk.mockResolvedValue({ id: 't1', name: 'A', status: 'suspended' });
     User.findByPk.mockResolvedValue({ id: 'u1', email: 'u@e.com', fullName: 'U', isSuperAdmin: false });
     const token = signPreAuthToken({ userId: 'u1' });
     const res = await request(buildApp())
@@ -224,18 +239,34 @@ describe('POST /api/auth/select-tenant', () => {
       .set('Authorization', `Bearer ${token}`)
       .send({ tenantId: 't1' });
     expect(res.status).toBe(403);
+    expect(res.body.error).toMatch(/not active/i);
   });
 
-  test('403 when user is not a member of requested tenant (preAuth path)', async () => {
-    Tenant.findByPk.mockResolvedValue({ id: 't2', name: 'B', status: 'active' });
+  test('404 (non-member) when tenant exists and is suspended — must not leak suspended status', async () => {
+    // Non-member gets 404 even though the tenant is real + suspended. This is
+    // the info-leak fix: suspended tenant IDs must not be probeable.
     TenantMembership.findOne.mockResolvedValue(null);
-    User.findByPk.mockResolvedValue({ id: 'u1', email: 'u@e.com', fullName: 'U', isSuperAdmin: false });
+    const token = signPreAuthToken({ userId: 'u1' });
+    const res = await request(buildApp())
+      .post('/api/auth/select-tenant')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ tenantId: 't1' });
+    expect(res.status).toBe(404);
+    // Must NOT reveal "suspended"
+    expect(res.body.error).not.toMatch(/suspend|active|member/i);
+    // Must NOT have called Tenant.findByPk (membership check short-circuits)
+    expect(Tenant.findByPk).not.toHaveBeenCalled();
+  });
+
+  test('404 (non-member) when user is not a member of an existing active tenant', async () => {
+    TenantMembership.findOne.mockResolvedValue(null);
     const token = signPreAuthToken({ userId: 'u1' });
     const res = await request(buildApp())
       .post('/api/auth/select-tenant')
       .set('Authorization', `Bearer ${token}`)
       .send({ tenantId: 't2' });
-    expect(res.status).toBe(403);
+    expect(res.status).toBe(404);
+    expect(res.body.error).toMatch(/tenant not found/i);
   });
 
   test('issues new auth token on successful preAuth -> tenant selection', async () => {
@@ -281,15 +312,16 @@ describe('POST /api/auth/select-tenant', () => {
   });
 
   test('mismatched-user attack: auth token for userA, membership lookup must use userA (not trust body)', async () => {
-    Tenant.findByPk.mockResolvedValue({ id: 't1', name: 'A', status: 'active' });
+    // Attacker sends a valid userA auth token + spoofed userId:'userB' in body
+    // trying to authorize via userB's membership. Server must use userA from
+    // token; result is 404 (userA is not a member of t1).
     TenantMembership.findOne.mockResolvedValue(null);
-    User.findByPk.mockResolvedValue({ id: 'userA', email: 'a@e.com', fullName: 'A', isSuperAdmin: false });
     const authToken = signAuthToken({ userId: 'userA', tenantId: 't0', isSuperAdmin: false });
     const res = await request(buildApp())
       .post('/api/auth/select-tenant')
       .set('Authorization', `Bearer ${authToken}`)
       .send({ tenantId: 't1', userId: 'userB' /* attacker tries to spoof */ });
-    expect(res.status).toBe(403);
+    expect(res.status).toBe(404);
     // Verify the lookup used userA from the token, not userB from the body
     expect(TenantMembership.findOne).toHaveBeenCalledWith({ where: { userId: 'userA', tenantId: 't1' } });
   });

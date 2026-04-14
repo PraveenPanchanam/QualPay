@@ -37,12 +37,22 @@ router.post('/login', async (req, res) => {
     }
 
     const memberships = await TenantMembership.findAll({ where: { userId: user.id } });
+    // NOTE: reaching the 403 branches below reveals that the credentials WERE
+    // valid (an attacker doing credential stuffing can distinguish a correct
+    // password with no tenant access from a wrong password). For a Super-Admin-
+    // provisioned SaaS the blast radius is zero (no tenant access = no API),
+    // and we accept this tradeoff for clearer UX ("contact support" beats
+    // "invalid credentials" for legitimately-deactivated users). If the threat
+    // model changes, flip these to 401 { error: 'Invalid credentials' } and
+    // update the three corresponding tests.
     if (memberships.length === 0) {
       return res.status(403).json({ error: 'No tenant membership' });
     }
 
     // Resolve memberships to active tenants. Suspended tenants are excluded from
     // the user's effective list — a user whose only tenant(s) are suspended is 403.
+    // One query per membership (N+1). Acceptable for expected N < 10 in MVP; if
+    // consultants-with-many-clients shows up, rewrite as a single findAll({where: {id: [Op.in]: ...}}).
     const activeTenants = [];
     for (const m of memberships) {
       const t = await Tenant.findByPk(m.tenantId);
@@ -98,21 +108,39 @@ router.post('/select-tenant', async (req, res) => {
     const { tenantId } = req.body || {};
     if (!tenantId) return res.status(400).json({ error: 'tenantId required' });
 
-    const tenant = await Tenant.findByPk(tenantId);
-    if (!tenant) return res.status(404).json({ error: 'Tenant not found' });
-    if (tenant.status !== 'active') return res.status(403).json({ error: 'Tenant not active' });
-
-    // Membership check uses userId from the TOKEN, not the request body — this
-    // is the anti-spoof guarantee. If a future schema adds userId to the body
-    // it must NOT be honored here.
+    // Check order matters. Non-super-admins must NOT learn whether a tenantId
+    // corresponds to a real tenant (or its suspended status) unless they are a
+    // member. We collapse both "tenant does not exist" and "user is not a
+    // member of it" into an identical 404 response so non-members cannot probe
+    // for valid tenant IDs via differential responses.
+    //
+    // Super admins bypass the membership check; for them, 404 means the tenant
+    // truly does not exist (which they are entitled to know).
+    //
+    // Membership check uses userId from the TOKEN, not the request body — the
+    // anti-spoof guarantee. If a future schema adds userId to the body it must
+    // NOT be honored here.
     if (!isSuperAdminFromToken) {
       const membership = await TenantMembership.findOne({ where: { userId, tenantId } });
-      if (!membership) return res.status(403).json({ error: 'Not a member of this tenant' });
+      if (!membership) return res.status(404).json({ error: 'Tenant not found' });
     }
+
+    const tenant = await Tenant.findByPk(tenantId);
+    if (!tenant) return res.status(404).json({ error: 'Tenant not found' });
+    // Suspended tenants are surfaced AFTER membership — a non-member already
+    // got 404 above, so only members / super admins reach this branch and are
+    // allowed to know their tenant is suspended.
+    if (tenant.status !== 'active') return res.status(403).json({ error: 'Tenant not active' });
 
     const user = await User.findByPk(userId);
     if (!user) return res.status(401).json({ error: 'User not found' });
 
+    // isSuperAdmin re-read from DB here (not from the incoming token) so a
+    // Super Admin demoted mid-session cannot extend super-admin status into
+    // the new token. The INCOMING token's `isSuperAdminFromToken` claim is
+    // still trusted for bypassing the membership check above within this
+    // request — accepted tradeoff for stateless JWTs with a 12h TTL. If a
+    // stronger guarantee is needed, add a revocation list.
     const newToken = signAuthToken({
       userId,
       tenantId,
