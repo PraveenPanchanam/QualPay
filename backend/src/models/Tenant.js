@@ -1,6 +1,8 @@
 const { DataTypes } = require('sequelize');
 const sequelize = require('../database');
 
+// `underscored: true` maps schemaName/businessType to schema_name/business_type
+// and produces created_at/updated_at. Matches spec DDL.
 const Tenant = sequelize.define('Tenant', {
   id: {
     type: DataTypes.UUID,
@@ -15,12 +17,10 @@ const Tenant = sequelize.define('Tenant', {
     type: DataTypes.TEXT,
     allowNull: false,
     unique: true,
-    field: 'schema_name',
   },
   businessType: {
     type: DataTypes.TEXT,
     allowNull: true,
-    field: 'business_type',
   },
   currency: {
     type: DataTypes.TEXT,
@@ -32,10 +32,13 @@ const Tenant = sequelize.define('Tenant', {
     allowNull: false,
     defaultValue: 'UTC',
   },
+  // Spec calls for TEXT + CHECK constraint, not a Postgres ENUM type.
+  // Application-layer validation via `isIn`; DB-layer CHECK added by migration.
   status: {
-    type: DataTypes.ENUM('active', 'suspended'),
+    type: DataTypes.TEXT,
     allowNull: false,
     defaultValue: 'active',
+    validate: { isIn: [['active', 'suspended']] },
   },
 }, {
   tableName: 'tenants',
