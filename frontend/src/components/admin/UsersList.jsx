@@ -94,7 +94,9 @@ const UsersList = () => {
   };
 
   const handleTenantMultiSelect = (e) => {
-    const selected = Array.from(e.target.selectedOptions).map((o) => Number(o.value));
+    // Tenant IDs are UUIDs (strings) — do NOT cast to Number or they become NaN
+    // and the backend rejects the membership inserts.
+    const selected = Array.from(e.target.selectedOptions).map((o) => o.value);
     setForm((prev) => ({ ...prev, tenantIds: selected }));
   };
 
@@ -323,7 +325,7 @@ const UsersList = () => {
           <label style={labelStyle}>Tenant Memberships (ctrl/cmd click to multi-select)</label>
           <select
             multiple
-            value={form.tenantIds.map(String)}
+            value={form.tenantIds}
             onChange={handleTenantMultiSelect}
             style={{ ...inputStyle, height: 120 }}
           >

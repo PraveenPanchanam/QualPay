@@ -164,9 +164,15 @@ router.post('/tenants', async (req, res) => {
 router.get('/users', async (_req, res) => {
   try {
     // Whitelist attributes explicitly — never select password_hash.
+    // Include memberships so the UI can show current tenant assignments
+    // without a second round-trip per user.
     const users = await User.findAll({
       attributes: ['id', 'email', 'fullName', 'isSuperAdmin', 'createdAt'],
       order: [['createdAt', 'DESC']],
+      include: [{
+        association: 'memberships',
+        attributes: ['id', 'tenantId', 'createdAt'],
+      }],
     });
     res.json(users);
   } catch (err) {
