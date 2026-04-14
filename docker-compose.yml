@@ -31,6 +31,8 @@ services:
       DB_PASSWORD: qualpay123
       PORT: 3001
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}
+      # JWT secret for multi-tenant auth. In prod, override via .env / secret manager.
+      JWT_SECRET: ${JWT_SECRET:-dev-secret-change-me}
     ports:
       - "3001:3001"
     depends_on:
