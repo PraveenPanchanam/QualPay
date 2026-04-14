@@ -52,9 +52,31 @@ ScannedFile.belongsTo(Purchase, { foreignKey: 'purchaseId', as: 'purchase' });
 Purchase.hasMany(ScannedFile, { foreignKey: 'purchaseId', as: 'scannedFiles' });
 
 // Tenant-scoped domain models (resolved via search_path at request time)
+// ORDER MATTERS: tenantSchema.createTenantSchema() syncs each model in turn,
+// and Sequelize emits the CREATE TABLE's REFERENCES clause as a table-level
+// foreign key. A child table sync'd before its parent fails with
+// "relation ... does not exist". Order these in topological (dependency) order
+// so every referenced table exists before its referrer:
+//
+//   Role → RolePrivilege, Employee
+//   Vendor → ItemCatalog, Purchase
+//   Employee → Shift, TimeEntry, Purchase
+//   ItemCatalog → PurchaseItem
+//   Purchase → PurchaseItem, ScannedFile
+//   (ShiftTemplate, TenantSetting are leaves — no incoming tenant-scoped FKs)
 const TENANT_SCOPED_MODELS = [
-  Employee, Shift, ShiftTemplate, TimeEntry, Role, RolePrivilege,
-  Vendor, ItemCatalog, Purchase, PurchaseItem, TenantSetting, ScannedFile,
+  Role,
+  RolePrivilege,
+  Vendor,
+  Employee,
+  ItemCatalog,
+  Shift,
+  ShiftTemplate,
+  TimeEntry,
+  Purchase,
+  PurchaseItem,
+  ScannedFile,
+  TenantSetting,
 ];
 
 module.exports = {

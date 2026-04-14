@@ -27,8 +27,8 @@ maybeDescribe('cross-tenant leak regression', () => {
 
   beforeAll(async () => {
     const sequelize = require('../../src/database');
-    const models = require('../../src/models');
-    const { User, Tenant, TenantMembership } = models;
+    const { User, Tenant, TenantMembership } = require('../../src/models');
+    const { createTenantSchema } = require('../../src/tenantSchema');
     const { hashPassword } = require('../../src/utils/password');
     const { signAuthToken } = require('../../src/utils/jwt');
 
@@ -41,36 +41,12 @@ maybeDescribe('cross-tenant leak regression', () => {
     await Tenant.sync();
     await TenantMembership.sync();
 
-    // Create the tenant schemas. We do NOT use src/tenantSchema.js here
-    // because it syncs TENANT_SCOPED_MODELS in declaration order, which
-    // raises "relation <schema>.roles does not exist" when Employee (FK ->
-    // roles) is synced before Role. The existing dev-DB tenant schema was
-    // created via ALTER TABLE moves, not sync, so that latent ordering bug
-    // is not exercised in production today. We reproduce a dependency-
-    // ordered sync inline here to keep this test hermetic without patching
-    // src/ code (escalation for provisioning happens on a separate task).
-    const {
-      Role, RolePrivilege, Vendor, ItemCatalog, Employee, Shift,
-      ShiftTemplate, TimeEntry, Purchase, PurchaseItem, TenantSetting,
-      ScannedFile,
-    } = models;
-    const ORDERED_TENANT_MODELS = [
-      Role, RolePrivilege, Vendor, ItemCatalog, Employee, Shift,
-      ShiftTemplate, TimeEntry, Purchase, PurchaseItem, TenantSetting,
-      ScannedFile,
-    ];
-
-    async function provisionSchema(schemaName, { transaction }) {
-      await sequelize.query(`CREATE SCHEMA IF NOT EXISTS "${schemaName}"`, { transaction });
-      for (const Model of ORDERED_TENANT_MODELS) {
-        await Model.sync({ schema: schemaName, transaction });
-      }
-    }
-
-    // Create two test tenants and two users, one each.
+    // Use the production createTenantSchema — the same code path Task 18's
+    // Super Admin tenant provisioning uses. If the TENANT_SCOPED_MODELS order
+    // ever drifts to break FK dependencies, this test will fail loudly here.
     await sequelize.transaction(async (tx) => {
-      await provisionSchema(SCHEMA_A, { transaction: tx });
-      await provisionSchema(SCHEMA_B, { transaction: tx });
+      await createTenantSchema(SCHEMA_A, { transaction: tx });
+      await createTenantSchema(SCHEMA_B, { transaction: tx });
 
       tenantA = await Tenant.create({
         name: `Test A${SUFFIX}`,
