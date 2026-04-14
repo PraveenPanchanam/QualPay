@@ -2,10 +2,48 @@ import React, { useEffect, useState } from 'react';
 import { api } from '../../api/client';
 import { COLORS } from '../shared/Colors';
 
+// Defined business niches. Single source of truth so the create form and the
+// inline-edit table column show the same options. The value goes into the DB
+// as Tenant.business_type; the label is for display only.
+//
+// Adding a new niche: append { value, label } here. No backend change needed —
+// businessType is a free TEXT column server-side; the constrained list lives
+// only in the UI so future niches can be added without a migration.
+const NICHES = [
+  { value: 'restaurant', label: 'Restaurant' },
+  { value: 'cafe', label: 'Café' },
+  { value: 'bakery', label: 'Bakery' },
+  { value: 'bar', label: 'Bar / Pub' },
+  { value: 'fast_food', label: 'Fast Food' },
+  { value: 'food_truck', label: 'Food Truck' },
+  { value: 'catering', label: 'Catering' },
+  { value: 'grocery', label: 'Grocery / Convenience' },
+  { value: 'retail', label: 'Retail' },
+  { value: 'pharmacy', label: 'Pharmacy' },
+  { value: 'clinic', label: 'Clinic / Healthcare' },
+  { value: 'salon', label: 'Salon / Barber' },
+  { value: 'spa', label: 'Spa / Wellness' },
+  { value: 'gym', label: 'Gym / Fitness' },
+  { value: 'hotel', label: 'Hotel / Hospitality' },
+  { value: 'professional_services', label: 'Professional Services' },
+  { value: 'construction', label: 'Construction / Trades' },
+  { value: 'automotive', label: 'Automotive' },
+  { value: 'cleaning_services', label: 'Cleaning Services' },
+  { value: 'education', label: 'Education / Tutoring' },
+  { value: 'nonprofit', label: 'Nonprofit' },
+  { value: 'other', label: 'Other' },
+];
+
+const nicheLabel = (value) => {
+  const match = NICHES.find((n) => n.value === value);
+  return match ? match.label : value || '—';
+};
+
 /**
  * Super-admin Tenants admin screen.
- *   GET /api/admin/tenants                → list
- *   POST /api/admin/tenants                → create (optionally with owner)
+ *   GET  /api/admin/tenants            → list
+ *   POST /api/admin/tenants            → create (optionally with owner)
+ *   PUT  /api/admin/tenants/:id        → edit (name, niche, currency, tz, status)
  */
 const TenantsList = () => {
   const [tenants, setTenants] = useState([]);
@@ -24,6 +62,8 @@ const TenantsList = () => {
   const [submitting, setSubmitting] = useState(false);
   const [createError, setCreateError] = useState(null);
   const [createOk, setCreateOk] = useState(null);
+  // { tenantId: errorMessage } — surfaced inline next to the row that failed
+  const [rowErrors, setRowErrors] = useState({});
 
   const loadTenants = async () => {
     setLoading(true);
@@ -41,6 +81,27 @@ const TenantsList = () => {
   useEffect(() => {
     loadTenants();
   }, []);
+
+  // PATCH a single field on a tenant. Used by the inline niche dropdown.
+  const updateTenantField = async (tenant, field, value) => {
+    setRowErrors((prev) => ({ ...prev, [tenant.id]: null }));
+    // Optimistic update so the dropdown reflects the change immediately.
+    setTenants((prev) =>
+      prev.map((t) => (t.id === tenant.id ? { ...t, [field]: value } : t))
+    );
+    try {
+      await api.put(`/admin/tenants/${tenant.id}`, { [field]: value });
+      // Authoritative refetch in case PATCH triggered any side effects.
+      await loadTenants();
+    } catch (err) {
+      setRowErrors((prev) => ({
+        ...prev,
+        [tenant.id]: err?.message || 'Failed to update tenant',
+      }));
+      // Roll back the optimistic update by re-fetching.
+      await loadTenants();
+    }
+  };
 
   const handleChange = (field) => (e) => {
     setForm((prev) => ({ ...prev, [field]: e.target.value }));
@@ -133,6 +194,7 @@ const TenantsList = () => {
           <thead>
             <tr style={{ background: '#F7F9FC' }}>
               <th style={thStyle}>Name</th>
+              <th style={thStyle}>Niche</th>
               <th style={thStyle}>Schema</th>
               <th style={thStyle}>Status</th>
               <th style={thStyle}>Created</th>
@@ -141,19 +203,60 @@ const TenantsList = () => {
           <tbody>
             {loading && (
               <tr>
-                <td style={tdStyle} colSpan={4}>Loading…</td>
+                <td style={tdStyle} colSpan={5}>Loading…</td>
               </tr>
             )}
             {!loading && tenants.length === 0 && (
               <tr>
-                <td style={tdStyle} colSpan={4}>No tenants yet.</td>
+                <td style={tdStyle} colSpan={5}>No tenants yet.</td>
               </tr>
             )}
             {tenants.map((t) => (
-              <tr key={t.id} style={{ borderTop: `1px solid ${COLORS.border}` }}>
+              <tr key={t.id} style={{ borderTop: `1px solid ${COLORS.border}`, verticalAlign: 'top' }}>
                 <td style={tdStyle}>{t.name}</td>
+                <td style={tdStyle}>
+                  {/* Inline niche editor — change persists immediately via PUT */}
+                  <select
+                    value={t.businessType || ''}
+                    onChange={(e) => updateTenantField(t, 'businessType', e.target.value)}
+                    style={{
+                      padding: '6px 8px',
+                      border: `1px solid ${COLORS.border}`,
+                      borderRadius: 6,
+                      fontSize: 13,
+                      background: '#fff',
+                      minWidth: 180,
+                    }}
+                  >
+                    <option value="">— Choose niche —</option>
+                    {NICHES.map((n) => (
+                      <option key={n.value} value={n.value}>{n.label}</option>
+                    ))}
+                  </select>
+                  {rowErrors[t.id] && (
+                    <div style={{ color: COLORS.error, fontSize: 12, marginTop: 4 }}>
+                      {rowErrors[t.id]}
+                    </div>
+                  )}
+                </td>
                 <td style={tdStyle}><code>{t.schemaName}</code></td>
-                <td style={tdStyle}>{t.status || 'active'}</td>
+                <td style={tdStyle}>
+                  {/* Inline status editor — same pattern */}
+                  <select
+                    value={t.status || 'active'}
+                    onChange={(e) => updateTenantField(t, 'status', e.target.value)}
+                    style={{
+                      padding: '6px 8px',
+                      border: `1px solid ${COLORS.border}`,
+                      borderRadius: 6,
+                      fontSize: 13,
+                      background: '#fff',
+                    }}
+                  >
+                    <option value="active">active</option>
+                    <option value="suspended">suspended</option>
+                  </select>
+                </td>
                 <td style={tdStyle}>
                   {t.createdAt ? new Date(t.createdAt).toLocaleDateString() : '—'}
                 </td>
@@ -182,13 +285,17 @@ const TenantsList = () => {
           <input style={inputStyle} value={form.name} onChange={handleChange('name')} required />
         </div>
         <div>
-          <label style={labelStyle}>Business Type</label>
-          <input
+          <label style={labelStyle}>Niche</label>
+          <select
             style={inputStyle}
             value={form.businessType}
             onChange={handleChange('businessType')}
-            placeholder="e.g. restaurant"
-          />
+          >
+            <option value="">— Choose niche —</option>
+            {NICHES.map((n) => (
+              <option key={n.value} value={n.value}>{n.label}</option>
+            ))}
+          </select>
         </div>
         <div>
           <label style={labelStyle}>Currency</label>

@@ -160,6 +160,38 @@ router.post('/tenants', async (req, res) => {
   }
 });
 
+router.put('/tenants/:id', async (req, res) => {
+  try {
+    const tenant = await Tenant.findByPk(req.params.id);
+    if (!tenant) return res.status(404).json({ error: 'Tenant not found' });
+
+    // Whitelist what's editable; immutable fields (id, schemaName, createdAt)
+    // must NOT be changeable from the admin UI — schemaName especially is
+    // load-bearing for tenantScopeMiddleware.
+    const allowed = ['name', 'businessType', 'currency', 'timezone', 'status'];
+    const updates = {};
+    for (const key of allowed) {
+      if (req.body && Object.prototype.hasOwnProperty.call(req.body, key)) {
+        updates[key] = req.body[key];
+      }
+    }
+    if (updates.status && !['active', 'suspended'].includes(updates.status)) {
+      return res.status(400).json({ error: 'status must be one of: active, suspended' });
+    }
+    if (updates.name !== undefined && (typeof updates.name !== 'string' || updates.name.trim() === '')) {
+      return res.status(400).json({ error: 'name must be a non-empty string' });
+    }
+    await tenant.update(updates);
+    res.json(publicTenant(tenant));
+  } catch (err) {
+    if (err instanceof UniqueConstraintError) {
+      return res.status(409).json({ error: 'A tenant with that name already exists' });
+    }
+    console.error('update tenant error:', err);
+    res.status(500).json({ error: 'Failed to update tenant' });
+  }
+});
+
 // ---------- Users ----------
 router.get('/users', async (_req, res) => {
   try {
