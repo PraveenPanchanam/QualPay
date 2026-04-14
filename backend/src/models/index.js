@@ -3,6 +3,8 @@ const Shift = require('./Shift');
 const ShiftTemplate = require('./ShiftTemplate');
 const TimeEntry = require('./TimeEntry');
 const Tenant = require('./Tenant');
+const TenantMembership = require('./TenantMembership');
+const User = require('./User');
 const Role = require('./Role');
 const RolePrivilege = require('./RolePrivilege');
 const Vendor = require('./Vendor');
@@ -12,33 +14,25 @@ const PurchaseItem = require('./PurchaseItem');
 const TenantSetting = require('./TenantSetting');
 const ScannedFile = require('./ScannedFile');
 
-// Define associations
+// Public-schema associations
+User.hasMany(TenantMembership, { foreignKey: 'userId', as: 'memberships', onDelete: 'CASCADE' });
+TenantMembership.belongsTo(User, { foreignKey: 'userId', as: 'user' });
+
+Tenant.hasMany(TenantMembership, { foreignKey: 'tenantId', as: 'memberships', onDelete: 'CASCADE' });
+TenantMembership.belongsTo(Tenant, { foreignKey: 'tenantId', as: 'tenant' });
+
+// Tenant-schema associations (Tenant <-> domain associations REMOVED — those crossed a schema boundary)
 Employee.hasMany(Shift, { foreignKey: 'assignedTo', as: 'shifts' });
 Shift.belongsTo(Employee, { foreignKey: 'assignedTo', as: 'employee' });
 
 Employee.hasMany(TimeEntry, { foreignKey: 'employeeId', as: 'timeEntries' });
 TimeEntry.belongsTo(Employee, { foreignKey: 'employeeId', as: 'employee' });
 
-Tenant.hasMany(Employee, { foreignKey: 'tenantId', as: 'employees' });
-Employee.belongsTo(Tenant, { foreignKey: 'tenantId', as: 'tenant' });
-
-Tenant.hasMany(Role, { foreignKey: 'tenantId', as: 'roles' });
-Role.belongsTo(Tenant, { foreignKey: 'tenantId', as: 'tenant' });
-
 Role.hasMany(RolePrivilege, { foreignKey: 'roleId', as: 'privileges', onDelete: 'CASCADE' });
 RolePrivilege.belongsTo(Role, { foreignKey: 'roleId', as: 'role' });
 
 Role.hasMany(Employee, { foreignKey: 'roleId', as: 'employees' });
 Employee.belongsTo(Role, { foreignKey: 'roleId', as: 'role' });
-
-Tenant.hasMany(Vendor, { foreignKey: 'tenantId', as: 'vendors' });
-Vendor.belongsTo(Tenant, { foreignKey: 'tenantId', as: 'tenant' });
-
-Tenant.hasMany(ItemCatalog, { foreignKey: 'tenantId', as: 'items' });
-ItemCatalog.belongsTo(Tenant, { foreignKey: 'tenantId', as: 'tenant' });
-
-Tenant.hasMany(Purchase, { foreignKey: 'tenantId', as: 'purchases' });
-Purchase.belongsTo(Tenant, { foreignKey: 'tenantId', as: 'tenant' });
 
 Vendor.hasMany(Purchase, { foreignKey: 'vendorId', as: 'purchases' });
 Purchase.belongsTo(Vendor, { foreignKey: 'vendorId', as: 'vendor' });
@@ -54,24 +48,20 @@ ItemCatalog.belongsTo(Vendor, { foreignKey: 'lastVendorId', as: 'lastVendor' });
 ItemCatalog.hasMany(PurchaseItem, { foreignKey: 'itemId', as: 'purchaseItems' });
 PurchaseItem.belongsTo(ItemCatalog, { foreignKey: 'itemId', as: 'catalogItem' });
 
-Tenant.hasMany(TenantSetting, { foreignKey: 'tenantId', as: 'settings' });
-TenantSetting.belongsTo(Tenant, { foreignKey: 'tenantId', as: 'tenant' });
-
 ScannedFile.belongsTo(Purchase, { foreignKey: 'purchaseId', as: 'purchase' });
 Purchase.hasMany(ScannedFile, { foreignKey: 'purchaseId', as: 'scannedFiles' });
 
+// Tenant-scoped domain models (resolved via search_path at request time)
+const TENANT_SCOPED_MODELS = [
+  Employee, Shift, ShiftTemplate, TimeEntry, Role, RolePrivilege,
+  Vendor, ItemCatalog, Purchase, PurchaseItem, TenantSetting, ScannedFile,
+];
+
 module.exports = {
-  Employee,
-  Shift,
-  ShiftTemplate,
-  TimeEntry,
-  Tenant,
-  Role,
-  RolePrivilege,
-  Vendor,
-  ItemCatalog,
-  Purchase,
-  PurchaseItem,
-  TenantSetting,
-  ScannedFile,
+  Employee, Shift, ShiftTemplate, TimeEntry,
+  Tenant, TenantMembership, User,
+  Role, RolePrivilege,
+  Vendor, ItemCatalog, Purchase, PurchaseItem,
+  TenantSetting, ScannedFile,
+  TENANT_SCOPED_MODELS,
 };
