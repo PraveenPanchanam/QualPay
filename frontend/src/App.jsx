@@ -1,9 +1,18 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useEmployees } from './hooks/useEmployees';
 import { useShifts } from './hooks/useShifts';
 import { useAuth } from './hooks/useAuth';
 
-// All screens from components/
+// Auth / tenant screens
+import LoginScreen from './components/LoginScreen';
+import TenantPicker from './components/TenantPicker';
+import TenantSwitcher from './components/TenantSwitcher';
+
+// Admin (super admin) screens
+import TenantsList from './components/admin/TenantsList';
+import UsersList from './components/admin/UsersList';
+
+// All domain screens from components/
 import AdminDashboard from './components/AdminDashboard';
 import EmployeesScreen from './components/EmployeesScreen';
 import ShiftsScreen from './components/ShiftsScreen';
@@ -27,6 +36,7 @@ const MODULES = {
   time: {
     label: 'Time Management',
     icon: '\u{1F552}',
+    superAdminOnly: false,
     features: [
       { id: 'dashboard',  label: 'Dashboard',   icon: '\u{1F4CA}', feature: 'dashboard' },
       { id: 'employees',  label: 'Employees',   icon: '\u{1F465}', feature: 'employees' },
@@ -42,6 +52,7 @@ const MODULES = {
   inventory: {
     label: 'Inventory Mgmt',
     icon: '\u{1F4E6}',
+    superAdminOnly: false,
     features: [
       { id: 'inventory',      label: 'Inventory',      icon: '\u{1F4E6}', feature: 'inventory' },
       { id: 'invoice_history', label: 'Invoice History', icon: '\u{1F4CB}', feature: 'inventory' },
@@ -52,13 +63,23 @@ const MODULES = {
   settings: {
     label: 'Settings',
     icon: '\u{2699}\uFE0F',
+    superAdminOnly: false,
     features: [
       { id: 'settings', label: 'Settings', icon: '\u{2699}\uFE0F', feature: 'settings' },
     ],
   },
+  platform: {
+    label: 'Platform Admin',
+    icon: '\u{1F310}',
+    superAdminOnly: true,
+    features: [
+      { id: 'admin_tenants', label: 'Tenants', icon: '\u{1F3E2}', feature: '__super_admin__' },
+      { id: 'admin_users',   label: 'Users',   icon: '\u{1F464}', feature: '__super_admin__' },
+    ],
+  },
 };
 
-const MODULE_KEYS = Object.keys(MODULES); // ['time', 'inventory', 'settings']
+const MODULE_KEYS = Object.keys(MODULES);
 
 /* ─── Employee Nav ─── */
 const EMPLOYEE_NAV = [
@@ -70,86 +91,23 @@ const EMPLOYEE_NAV = [
   { id: 'myleave',      label: 'My Leave',     icon: '\u{1F334}', feature: 'emp_leave' },
 ];
 
-/* ═══════════════════════════════════════════════════════════
-   Login Screen
-   ═══════════════════════════════════════════════════════════ */
-function LoginScreen({ employees, onLogin }) {
-  const [role, setRole] = useState(null);
-  const [selectedEmpId, setSelectedEmpId] = useState('');
-
-  const handleLogin = () => {
-    if (role === 'admin') {
-      onLogin('admin', null);
-    } else if (role === 'employee' && selectedEmpId) {
-      const emp = employees.find((e) => e.id === parseInt(selectedEmpId, 10));
-      onLogin('employee', emp);
-    }
-  };
-
-  return (
-    <div className="login-screen">
-      <div className="login-card">
-        <h1>QualPay</h1>
-        <p className="login-subtitle">Employee Time Recording &amp; Payroll</p>
-
-        <div className="login-role-grid">
-          <div
-            className={`login-role-card ${role === 'admin' ? 'selected' : ''}`}
-            onClick={() => { setRole('admin'); setSelectedEmpId(''); }}
-          >
-            <div className="role-icon">{'\u{1F6E1}\uFE0F'}</div>
-            <div className="role-title">Admin</div>
-            <div className="role-desc">Full management access</div>
-          </div>
-          <div
-            className={`login-role-card ${role === 'employee' ? 'selected' : ''}`}
-            onClick={() => setRole('employee')}
-          >
-            <div className="role-icon">{'\u{1F464}'}</div>
-            <div className="role-title">Employee</div>
-            <div className="role-desc">View shifts &amp; timesheets</div>
-          </div>
-        </div>
-
-        {role === 'employee' && (
-          <div className="login-employee-select">
-            <label className="form-label">Select Your Name</label>
-            <select
-              className="form-select"
-              value={selectedEmpId}
-              onChange={(e) => setSelectedEmpId(e.target.value)}
-            >
-              <option value="">-- Choose employee --</option>
-              {employees
-                .filter((e) => e.active)
-                .map((e) => (
-                  <option key={e.id} value={e.id}>
-                    {e.name} — {e.department}
-                  </option>
-                ))}
-            </select>
-          </div>
-        )}
-
-        <button
-          className="login-btn"
-          disabled={!role || (role === 'employee' && !selectedEmpId)}
-          onClick={handleLogin}
-        >
-          Sign In
-        </button>
-      </div>
-    </div>
-  );
+function isEmployeeRole(user) {
+  if (!user) return false;
+  if (user.isSuperAdmin) return false;
+  // The backend user payload may contain a role string. Treat anything explicitly
+  // flagged as an employee as such; otherwise assume admin/manager.
+  const r = (user.role || user.roleName || '').toString().toLowerCase();
+  return r === 'employee' || r === 'staff';
 }
 
 /* ═══════════════════════════════════════════════════════════
    Sidebar
    ═══════════════════════════════════════════════════════════ */
 function Sidebar({
-  role,
-  roleName,
-  employee,
+  user,
+  tenant,
+  isSuperAdmin,
+  isEmployee,
   activeModule,
   onModuleChange,
   activeNav,
@@ -157,34 +115,43 @@ function Sidebar({
   hasAccess,
   onLogout,
 }) {
-  // Determine which modules the user has access to
+  // Determine which modules the user has access to.
+  // Platform module is only visible for super admins.
   const accessibleModules = MODULE_KEYS.filter((key) => {
     const mod = MODULES[key];
+    if (mod.superAdminOnly && !isSuperAdmin) return false;
+    if (mod.superAdminOnly && isSuperAdmin) return true;
     return mod.features.some((f) => hasAccess(f.feature));
   });
 
-  // Get nav items for the active module, filtered by access
-  const moduleNavItems = role !== 'employee'
-    ? (MODULES[activeModule]?.features || []).filter((f) => hasAccess(f.feature))
+  const moduleNavItems = !isEmployee
+    ? (MODULES[activeModule]?.features || []).filter((f) => {
+        if (MODULES[activeModule]?.superAdminOnly) return isSuperAdmin;
+        return hasAccess(f.feature);
+      })
     : [];
 
-  // Employee nav items filtered by access
-  const employeeNavItems = role === 'employee'
+  const employeeNavItems = isEmployee
     ? EMPLOYEE_NAV.filter((f) => hasAccess(f.feature))
     : [];
 
-  const displayName = role === 'admin' ? 'Admin' : employee?.name || 'Employee';
-  const displayRole = roleName || (role === 'admin' ? 'Administrator' : 'Staff');
+  const displayName = user?.fullName || user?.email || (isSuperAdmin ? 'Super Admin' : 'User');
+  const displayRole = isSuperAdmin
+    ? 'Super Admin'
+    : tenant
+    ? tenant.name
+    : isEmployee
+    ? 'Staff'
+    : 'Administrator';
 
   return (
     <nav className="sidebar">
       <div className="sidebar-brand">
         <h1>QualPay</h1>
-        <p>{role === 'admin' ? 'Admin Console' : 'Employee Portal'}</p>
+        <p>{isSuperAdmin ? 'Platform Console' : isEmployee ? 'Employee Portal' : 'Admin Console'}</p>
       </div>
 
-      {/* Module switcher (non-employee roles only) */}
-      {role !== 'employee' && accessibleModules.length > 1 && (
+      {!isEmployee && accessibleModules.length > 1 && (
         <div className="module-switcher">
           {accessibleModules.map((key) => (
             <div
@@ -200,8 +167,7 @@ function Sidebar({
       )}
 
       <div className="sidebar-nav">
-        {role !== 'employee' ? (
-          /* Admin / Manager module nav */
+        {!isEmployee ? (
           moduleNavItems.map((item) => (
             <div
               key={item.id}
@@ -213,7 +179,6 @@ function Sidebar({
             </div>
           ))
         ) : (
-          /* Employee nav */
           <>
             <div className="sidebar-section-label">My Workspace</div>
             {employeeNavItems.map((item) => (
@@ -233,7 +198,7 @@ function Sidebar({
       <div className="sidebar-footer">
         <div className="sidebar-footer-user">
           <div className="sidebar-footer-avatar">
-            {displayName.charAt(0)}
+            {displayName.charAt(0).toUpperCase()}
           </div>
           <div className="sidebar-footer-info">
             <div className="sidebar-footer-name">{displayName}</div>
@@ -278,90 +243,203 @@ function MyLeaveScreen() {
   );
 }
 
+function PlatformHome() {
+  return (
+    <div style={{ padding: 24 }}>
+      <h2 style={{ marginTop: 0 }}>Platform Mode</h2>
+      <p>
+        You are signed in as super admin with no active tenant. Use the sidebar
+        to manage Tenants and Users, or pick a tenant from the header switcher
+        to work inside a tenant.
+      </p>
+    </div>
+  );
+}
+
+/* ═══════════════════════════════════════════════════════════
+   Header strip (tenant switcher + logout)
+   ═══════════════════════════════════════════════════════════ */
+function TopBar({ user, tenant, isSuperAdmin, onLogout }) {
+  return (
+    <div
+      style={{
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        gap: 12,
+        padding: '10px 20px',
+        background: '#fff',
+        borderBottom: '1px solid #E0E0E0',
+      }}
+    >
+      <div style={{ fontSize: 13, color: '#757575' }}>
+        {isSuperAdmin && !tenant
+          ? 'Platform Mode'
+          : tenant
+          ? <>Tenant: <strong style={{ color: '#212121' }}>{tenant.name}</strong></>
+          : '—'}
+      </div>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
+        <TenantSwitcher />
+        <span style={{ fontSize: 13, color: '#212121' }}>
+          {user?.fullName || user?.email}
+        </span>
+        <button
+          type="button"
+          onClick={onLogout}
+          style={{
+            background: 'transparent',
+            border: '1px solid #E0E0E0',
+            color: '#212121',
+            padding: '6px 12px',
+            borderRadius: 6,
+            fontSize: 13,
+            fontWeight: 600,
+            cursor: 'pointer',
+          }}
+        >
+          Logout
+        </button>
+      </div>
+    </div>
+  );
+}
+
 /* ═══════════════════════════════════════════════════════════
    Main App Component
    ═══════════════════════════════════════════════════════════ */
 export default function App() {
-  const [screen, setScreen] = useState('login');
+  const auth = useAuth();
+  const { loggedIn, user, tenant, isSuperAdmin, logout } = auth;
+
   const [activeModule, setActiveModule] = useState('time');
   const [activeNav, setActiveNav] = useState('dashboard');
 
-  const auth = useAuth();
+  // When login produced a multi-tenant / super-admin response, we stash the
+  // tenant list here so TenantPicker can render. Cleared once a tenant is
+  // selected (or super admin clicks "Stay in Platform Mode").
+  const [pendingTenants, setPendingTenants] = useState(null);
 
   const {
-    employees, loading: empLoading,
-    addEmployee, updateEmployee, deleteEmployee, fetchEmployees,
+    employees,
+    addEmployee, updateEmployee, deleteEmployee,
   } = useEmployees();
 
   const {
-    shifts, loading: shiftLoading,
-    createShift, deleteShift, claimShift, dropShift, approveShift, rejectShift, fetchShifts,
+    shifts,
+    createShift, deleteShift, claimShift, dropShift, approveShift, rejectShift,
   } = useShifts();
 
-  const handleLogin = async (selectedRole, selectedUser) => {
-    try {
-      const employeeId = selectedUser?.id || null;
-      const data = await auth.login(selectedRole, employeeId);
+  // When the user/tenant identity changes, reset to a sensible default nav.
+  useEffect(() => {
+    if (!loggedIn) return;
+    if (isSuperAdmin && !tenant) {
+      setActiveModule('platform');
+      setActiveNav('admin_tenants');
+      return;
+    }
+    const employee = isEmployeeRole(user);
+    if (employee) {
+      const first = EMPLOYEE_NAV.find((f) => auth.hasAccess(f.feature));
+      setActiveNav(first ? first.id : 'mydashboard');
+    } else {
+      const firstModule = MODULE_KEYS.find((key) => {
+        const mod = MODULES[key];
+        if (mod.superAdminOnly) return false;
+        return mod.features.some((f) => auth.hasAccess(f.feature));
+      });
+      const mod = firstModule || 'time';
+      setActiveModule(mod);
+      const firstFeature = MODULES[mod].features.find((f) => auth.hasAccess(f.feature));
+      setActiveNav(firstFeature ? firstFeature.id : 'dashboard');
+    }
+    // auth.hasAccess identity changes on user changes; user + tenant are enough.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loggedIn, user?.id, tenant?.id, isSuperAdmin]);
 
-      // Determine default module and nav based on privileges
-      if (data.role === 'employee') {
-        // Employee: flat nav, find first accessible item
-        const firstEmpNav = EMPLOYEE_NAV.find((f) => !!data.privileges[f.feature]);
-        setActiveNav(firstEmpNav ? firstEmpNav.id : 'mydashboard');
-      } else {
-        // Admin/Manager: find first accessible module, then first nav in that module
-        const firstModule = MODULE_KEYS.find((key) =>
-          MODULES[key].features.some((f) => !!data.privileges[f.feature])
-        );
-        const mod = firstModule || 'time';
-        setActiveModule(mod);
-        const firstFeature = MODULES[mod].features.find((f) => !!data.privileges[f.feature]);
-        setActiveNav(firstFeature ? firstFeature.id : 'dashboard');
-      }
-
-      setScreen('app');
-      fetchEmployees();
-      fetchShifts();
-    } catch (err) {
-      console.error('Login error:', err);
-      // Login failed — stay on login screen
+  const handleLoginResolved = (data) => {
+    if (!data) return;
+    if (data.token && data.tenant) {
+      // single-tenant → fully logged in, nothing else needed
+      setPendingTenants(null);
+    } else if (Array.isArray(data.tenants)) {
+      // super admin OR multi-tenant user → show picker
+      setPendingTenants(data.tenants);
     }
   };
 
+  const handleTenantPicked = () => {
+    setPendingTenants(null);
+  };
+
+  const handlePlatformMode = () => {
+    // super admin opts out of picking a tenant
+    setPendingTenants(null);
+  };
+
   const handleLogout = () => {
-    auth.logout();
-    setScreen('login');
+    logout();
+    setPendingTenants(null);
     setActiveModule('time');
     setActiveNav('dashboard');
   };
 
   const handleModuleChange = (moduleKey) => {
     setActiveModule(moduleKey);
-    // Navigate to first accessible feature in the new module
-    const firstFeature = MODULES[moduleKey].features.find((f) => auth.hasAccess(f.feature));
-    if (firstFeature) {
-      setActiveNav(firstFeature.id);
+    const mod = MODULES[moduleKey];
+    if (!mod) return;
+    if (mod.superAdminOnly && isSuperAdmin) {
+      setActiveNav(mod.features[0]?.id || 'admin_tenants');
+      return;
     }
+    const first = mod.features.find((f) => auth.hasAccess(f.feature));
+    if (first) setActiveNav(first.id);
   };
 
-  // Login screen
-  if (screen === 'login') {
-    return <LoginScreen employees={employees} onLogin={handleLogin} />;
+  /* ── Render gating ────────────────────────────────────────── */
+
+  // Not logged in → login screen
+  if (!loggedIn) {
+    return <LoginScreen onLogin={auth.login} onResolved={handleLoginResolved} />;
   }
 
-  // Loading state
-  if (empLoading || shiftLoading) {
+  // Logged in, no active tenant, and we still need to decide:
+  //   - multi-tenant user (preAuth) → MUST pick a tenant
+  //   - super admin → can pick OR stay in platform mode
+  if (!tenant && pendingTenants) {
     return (
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: '100vh' }}>
-        <div>Loading...</div>
+      <TenantPicker
+        tenants={pendingTenants}
+        onPicked={handleTenantPicked}
+        onCancel={isSuperAdmin ? handlePlatformMode : undefined}
+      />
+    );
+  }
+
+  // Super admin in platform mode → show admin UI with Platform module active.
+  // Regular users MUST have a tenant to get this far; if somehow they don't,
+  // treat it as a corrupt state and fall back to login.
+  if (!tenant && !isSuperAdmin) {
+    // Trigger a clean logout on next tick; render a minimal placeholder now.
+    return (
+      <div style={{ padding: 40 }}>
+        <p>Your session is missing a tenant. Please sign in again.</p>
+        <button onClick={handleLogout}>Sign out</button>
       </div>
     );
   }
 
-  const currentUser = auth.employee;
+  const isEmployee = isEmployeeRole(user);
+  const currentUser = user;
 
   const renderContent = () => {
     switch (activeNav) {
+      // Super admin Platform screens
+      case 'admin_tenants':
+        return <TenantsList />;
+      case 'admin_users':
+        return <UsersList />;
+
       // Admin screens
       case 'dashboard':
         return <AdminDashboard employees={employees} shifts={shifts} setActive={setActiveNav} />;
@@ -434,6 +512,7 @@ export default function App() {
         return <MyLeaveScreen />;
 
       default:
+        if (isSuperAdmin && !tenant) return <PlatformHome />;
         return <AdminDashboard employees={employees} shifts={shifts} setActive={setActiveNav} />;
     }
   };
@@ -441,9 +520,10 @@ export default function App() {
   return (
     <div className="app-layout">
       <Sidebar
-        role={auth.role}
-        roleName={auth.roleName}
-        employee={auth.employee}
+        user={user}
+        tenant={tenant}
+        isSuperAdmin={isSuperAdmin}
+        isEmployee={isEmployee}
         activeModule={activeModule}
         onModuleChange={handleModuleChange}
         activeNav={activeNav}
@@ -451,8 +531,16 @@ export default function App() {
         hasAccess={auth.hasAccess}
         onLogout={handleLogout}
       />
-      <main className="main-content">
-        {renderContent()}
+      <main className="main-content" style={{ display: 'flex', flexDirection: 'column' }}>
+        <TopBar
+          user={user}
+          tenant={tenant}
+          isSuperAdmin={isSuperAdmin}
+          onLogout={handleLogout}
+        />
+        <div style={{ flex: 1, overflow: 'auto' }}>
+          {renderContent()}
+        </div>
       </main>
     </div>
   );
