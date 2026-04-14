@@ -89,13 +89,13 @@ function requireEnv(name) {
   return v;
 }
 
-async function tableExists(schema, table) {
+async function tableExists(schema, table, { transaction } = {}) {
   const [rows] = await sequelize.query(
     `SELECT 1
        FROM information_schema.tables
       WHERE table_schema = :schema
         AND table_name = :table`,
-    { replacements: { schema, table } }
+    { replacements: { schema, table }, transaction }
   );
   return rows.length > 0;
 }
@@ -137,7 +137,11 @@ async function preflight() {
   );
   if (schemaRows.length > 0) {
     throw new Error(
-      `Schema "${SHOPKIRAANA_SCHEMA}" already exists -- migration has already run. Aborting.`
+      `Schema "${SHOPKIRAANA_SCHEMA}" already exists. If a previous run crashed mid-migration, ` +
+      `verify that no domain tables were moved (check public.employees, public.shifts, etc. ` +
+      `still exist), then recover with: DROP SCHEMA "${SHOPKIRAANA_SCHEMA}" CASCADE; ` +
+      `and re-run this script. If the migration actually completed, do NOT re-run — ` +
+      `restart the backend instead.`
     );
   }
 
@@ -224,28 +228,31 @@ async function runTransaction({ counts, legacyTenant }) {
     );
 
     // Any FK whose `confrelid` points at public.tenants must be dropped
-    // before we DROP public.tenants. We have to fetch this list dynamically
-    // because different environments may have different FK names (Sequelize
+    // before we DROP public.tenants. We fetch this list dynamically because
+    // different environments may have different FK names (Sequelize
     // auto-generates them and migrations may have re-created them).
+    //
+    // Postgres's format() with %s (regclass literal) and %I (quoted
+    // identifier) handles any legal table/constraint name, including those
+    // with uppercase letters, embedded double-quotes, or other weirdness
+    // from manual DDL. We get back a ready-to-execute ALTER TABLE statement
+    // and avoid any string interpolation on the Node side.
     //
     // Only runs if public.tenants exists; a fresh-install DB may not have
     // the legacy stub table at all.
-    if (await tableExists('public', 'tenants')) {
+    if (await tableExists('public', 'tenants', { transaction: tx })) {
       const [fks] = await sequelize.query(
-        `SELECT conname,
-                conrelid::regclass::text AS tbl
+        `SELECT format('ALTER TABLE %s DROP CONSTRAINT %I',
+                       conrelid::regclass, conname) AS stmt,
+                conrelid::regclass::text AS tbl,
+                conname
            FROM pg_constraint
           WHERE contype = 'f'
             AND confrelid = 'public.tenants'::regclass`,
         { transaction: tx }
       );
       for (const fk of fks) {
-        // conname / tbl are pg_constraint / regclass identifiers, NOT user
-        // input. Still quoted as defense-in-depth.
-        await sequelize.query(
-          `ALTER TABLE ${fk.tbl} DROP CONSTRAINT "${fk.conname}"`,
-          { transaction: tx }
-        );
+        await sequelize.query(fk.stmt, { transaction: tx });
         summary.droppedFks.push(`${fk.tbl}.${fk.conname}`);
       }
     }
@@ -254,7 +261,7 @@ async function runTransaction({ counts, legacyTenant }) {
     // Postgres rewrites the table's pg_class.relnamespace and that's it.
     // Zero rows are copied; existing data is guaranteed untouched.
     for (const tbl of DOMAIN_TABLES) {
-      if (await tableExists('public', tbl)) {
+      if (await tableExists('public', tbl, { transaction: tx })) {
         await sequelize.query(
           `ALTER TABLE public."${tbl}" SET SCHEMA "${SHOPKIRAANA_SCHEMA}"`,
           { transaction: tx }
@@ -264,10 +271,29 @@ async function runTransaction({ counts, legacyTenant }) {
     }
 
     // Drop the legacy single-row tenants stub. Its contents were already
-    // captured into `legacyTenant` during preflight, so this is a safe
-    // metadata drop. CASCADE is redundant now that we dropped the FKs
-    // above, but harmless -- and protective if pg_constraint missed any.
-    if (await tableExists('public', 'tenants')) {
+    // captured into `legacyTenant` during preflight. CASCADE will also drop
+    // any views, rules, or triggers that depend on public.tenants -- so we
+    // check pg_depend first and loudly flag any non-FK dependents before
+    // silently destroying them. The FK dependents have already been dropped
+    // explicitly above.
+    if (await tableExists('public', 'tenants', { transaction: tx })) {
+      const [deps] = await sequelize.query(
+        `SELECT DISTINCT c.relname, c.relkind
+           FROM pg_depend d
+           JOIN pg_class c ON c.oid = d.objid
+          WHERE d.refclassid = 'pg_class'::regclass
+            AND d.refobjid   = 'public.tenants'::regclass
+            AND d.deptype    = 'n'
+            AND c.relkind   IN ('v', 'm', 'r')`,
+        { transaction: tx }
+      );
+      if (deps.length > 0) {
+        throw new Error(
+          `public.tenants has non-FK dependents that DROP ... CASCADE would silently destroy: ` +
+          deps.map((d) => `${d.relname} (relkind=${d.relkind})`).join(', ') +
+          `. Investigate and drop or rewire these manually before re-running the migration.`
+        );
+      }
       await sequelize.query(
         `DROP TABLE public.tenants CASCADE`,
         { transaction: tx }
@@ -353,20 +379,32 @@ async function runTransaction({ counts, legacyTenant }) {
   });
 
   console.log('-> Migration transaction committed');
+  console.log('   ** DB IS NOW IN THE NEW STATE **');
+  console.log('   If anything after this point fails, the migration has already');
+  console.log('   succeeded -- do NOT restore from backup. Investigate, then');
+  console.log('   restart the backend against the migrated schema.');
   return summary;
 }
 
 async function postflight() {
   console.log('-> Post-commit sanity checks');
-  // Set search_path so Sequelize models resolve to the tenant schema. This
-  // mirrors what the request-scoped middleware will do in normal operation.
+  // Wrap in a transaction with SET LOCAL so the search_path is scoped to
+  // that transaction's connection and gets dropped cleanly afterward. Using
+  // `SET` (session-level) without a tx would leak path state into other
+  // pool connections non-deterministically, and Employee.count() etc. might
+  // land on a connection that doesn't have the path set.
   assertSafeSchemaName(SHOPKIRAANA_SCHEMA);
-  await sequelize.query(`SET search_path TO "${SHOPKIRAANA_SCHEMA}", public`);
-  const { Employee, Shift } = require('../src/models');
-  const empCount = await Employee.count();
-  const shiftCount = await Shift.count();
-  console.log(`   Employees resolved via search_path: ${empCount}`);
-  console.log(`   Shifts resolved via search_path:    ${shiftCount}`);
+  await sequelize.transaction(async (tx) => {
+    await sequelize.query(
+      `SET LOCAL search_path TO "${SHOPKIRAANA_SCHEMA}", public`,
+      { transaction: tx }
+    );
+    const { Employee, Shift } = require('../src/models');
+    const empCount = await Employee.count({ transaction: tx });
+    const shiftCount = await Shift.count({ transaction: tx });
+    console.log(`   Employees resolved via search_path: ${empCount}`);
+    console.log(`   Shifts resolved via search_path:    ${shiftCount}`);
+  });
 }
 
 (async () => {
