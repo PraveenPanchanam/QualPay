@@ -113,8 +113,8 @@ const CostAnalyticsScreen = () => {
   // ── Determine if there is any data at all ──
   const hasAnyData =
     (primeCost && primeCost.totalPurchases > 0) ||
-    (categorySpend && categorySpend.categories && categorySpend.categories.length > 0) ||
-    (vendorSpend && vendorSpend.vendors && vendorSpend.vendors.length > 0);
+    (Array.isArray(categorySpend) && categorySpend.length > 0) ||
+    (Array.isArray(vendorSpend) && vendorSpend.length > 0);
 
   /* ═══════════════════════════════════════════
      Section 1: Stat Cards
@@ -131,11 +131,12 @@ const CostAnalyticsScreen = () => {
   let trendVendors = [];
   let priceAlert = null;
 
-  if (priceTrends && priceTrends.trends && priceTrends.trends.length > 0) {
+  const trendsArray = Array.isArray(priceTrends) ? priceTrends : (priceTrends?.trends || []);
+  if (trendsArray.length > 0) {
     // Group by date, each vendor is a series
     const dateMap = {};
     const vendorSet = new Set();
-    priceTrends.trends.forEach((t) => {
+    trendsArray.forEach((t) => {
       const dateKey = t.date?.slice(0, 10) || t.date;
       if (!dateMap[dateKey]) dateMap[dateKey] = { date: dateKey };
       const vendorName = t.vendorName || `Vendor ${t.vendorId}`;
@@ -146,7 +147,7 @@ const CostAnalyticsScreen = () => {
     trendChartData = Object.values(dateMap).sort((a, b) => a.date.localeCompare(b.date));
 
     // Price alert: is latest price >10% above overall average?
-    const allPrices = priceTrends.trends.map((t) => t.unitPrice).filter(Boolean);
+    const allPrices = trendsArray.map((t) => Number(t.unitPrice)).filter(Boolean);
     if (allPrices.length > 1) {
       const avg = allPrices.reduce((s, p) => s + p, 0) / allPrices.length;
       const latest = allPrices[allPrices.length - 1];
@@ -163,24 +164,23 @@ const CostAnalyticsScreen = () => {
   let catBarData = [];
   let catNames = [];
 
-  if (categorySpend && categorySpend.categories && categorySpend.categories.length > 0) {
-    // Pie: total by category
-    catPieData = categorySpend.categories.map((c) => ({
-      name: c.category,
-      value: c.totalSpend || 0,
-    }));
+  const catSpendArray = Array.isArray(categorySpend) ? categorySpend : [];
+  if (catSpendArray.length > 0) {
+    // Pie: aggregate total by category
+    const catTotals = {};
+    catSpendArray.forEach((row) => {
+      const cat = row.category || 'other';
+      catTotals[cat] = (catTotals[cat] || 0) + Number(row.total || 0);
+    });
+    catPieData = Object.entries(catTotals).map(([name, value]) => ({ name, value }));
+    catNames = Object.keys(catTotals);
 
-    // Bar: monthly data grouped by month, stacked by category
-    catNames = categorySpend.categories.map((c) => c.category);
+    // Bar: group by month, each category is a key
     const monthMap = {};
-    categorySpend.categories.forEach((cat) => {
-      if (cat.monthly) {
-        cat.monthly.forEach((m) => {
-          const key = m.month || m.period;
-          if (!monthMap[key]) monthMap[key] = { month: key };
-          monthMap[key][cat.category] = m.spend || m.total || 0;
-        });
-      }
+    catSpendArray.forEach((row) => {
+      const key = row.month;
+      if (!monthMap[key]) monthMap[key] = { month: key };
+      monthMap[key][row.category] = Number(row.total || 0);
     });
     catBarData = Object.values(monthMap).sort((a, b) => a.month.localeCompare(b.month));
   }
@@ -191,17 +191,27 @@ const CostAnalyticsScreen = () => {
   let vendorBarData = [];
   let vendorTableData = [];
 
-  if (vendorSpend && vendorSpend.vendors && vendorSpend.vendors.length > 0) {
-    vendorBarData = vendorSpend.vendors.map((v) => ({
-      name: v.vendorName || v.name,
-      totalSpend: v.totalSpend || 0,
+  const vendorSpendArray = Array.isArray(vendorSpend) ? vendorSpend : [];
+  if (vendorSpendArray.length > 0) {
+    // Aggregate by vendor across all months
+    const vendorTotals = {};
+    vendorSpendArray.forEach((row) => {
+      const name = row.vendorName || 'Unknown';
+      if (!vendorTotals[name]) vendorTotals[name] = { totalSpend: 0, purchaseCount: 0 };
+      vendorTotals[name].totalSpend += Number(row.total || 0);
+      vendorTotals[name].purchaseCount += Number(row.purchaseCount || 0);
+    });
+
+    vendorBarData = Object.entries(vendorTotals).map(([name, d]) => ({
+      name,
+      totalSpend: d.totalSpend,
     }));
 
-    vendorTableData = vendorSpend.vendors.map((v) => ({
-      name: v.vendorName || v.name,
-      totalSpend: v.totalSpend || 0,
-      purchaseCount: v.purchaseCount || 0,
-      avgPurchase: v.purchaseCount ? (v.totalSpend || 0) / v.purchaseCount : 0,
+    vendorTableData = Object.entries(vendorTotals).map(([name, d]) => ({
+      name,
+      totalSpend: d.totalSpend,
+      purchaseCount: d.purchaseCount,
+      avgPurchase: d.purchaseCount ? d.totalSpend / d.purchaseCount : 0,
     }));
   }
 
