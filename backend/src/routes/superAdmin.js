@@ -11,6 +11,7 @@ const {
   getOperatingHoursForNiche,
   validateOperatingHours,
 } = require('../constants/nicheOperatingHours');
+const { buildShiftRowsForWeek } = require('../utils/shiftSeeder');
 
 // Hash a password and surface validation errors (empty / over 72 bytes) as 400
 // rather than letting hashPassword's throw fall through to a 500.
@@ -195,6 +196,16 @@ router.post('/tenants', async (req, res) => {
         value: JSON.stringify(effectiveHours),
         isSensitive: false,
       }, { transaction: tx });
+
+      // Seed current-week shifts from those hours so the Shifts calendar
+      // isn't empty on the new owner's first login. Full Day shift per
+      // open day. Tenant owners can hit "Regenerate from Operating Hours"
+      // later to refresh.
+      const { Shift } = require('../models');
+      const shiftRows = buildShiftRowsForWeek(effectiveHours);
+      if (shiftRows.length > 0) {
+        await Shift.bulkCreate(shiftRows, { transaction: tx });
+      }
 
       return { tenant, owner };
     });

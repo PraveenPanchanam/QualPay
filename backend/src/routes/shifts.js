@@ -3,32 +3,7 @@ const router = express.Router();
 const { Shift, Employee, TenantSetting, Tenant } = require('../models');
 const { withTx } = require('../utils/withTx');
 const { getOperatingHoursForNiche } = require('../constants/nicheOperatingHours');
-
-const DAY_ORDER = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
-const DAY_LABEL = { mon: 'Mon', tue: 'Tue', wed: 'Wed', thu: 'Thu', fri: 'Fri', sat: 'Sat', sun: 'Sun' };
-const MONTHS_SHORT = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
-
-function hhmmToDisplay(hhmm) {
-  if (!hhmm) return '';
-  const [hStr, mStr = '00'] = hhmm.split(':');
-  let h = parseInt(hStr, 10);
-  const period = h >= 12 ? 'PM' : 'AM';
-  if (h === 0) h = 12; else if (h > 12) h -= 12;
-  return `${h}:${mStr} ${period}`;
-}
-
-function hhmmToMinutes(hhmm) {
-  const [h, m] = hhmm.split(':').map(Number);
-  return h * 60 + m;
-}
-
-function currentWeekStart(ref = new Date()) {
-  const d = new Date(ref);
-  const daysSinceMonday = (d.getDay() + 6) % 7;
-  d.setDate(d.getDate() - daysSinceMonday);
-  d.setHours(0, 0, 0, 0);
-  return d;
-}
+const { buildShiftRowsForWeek, currentWeekStart } = require('../utils/shiftSeeder');
 
 // GET /api/shifts — list all shifts
 router.get('/', async (req, res) => {
@@ -326,70 +301,13 @@ router.post('/regenerate-from-hours', async (req, res) => {
       return getOperatingHoursForNiche(tenantRow ? tenantRow.businessType : null);
     });
 
-    const monday = currentWeekStart(reference);
-    const dates = DAY_ORDER.map((key, i) => {
-      const d = new Date(monday);
-      d.setDate(monday.getDate() + i);
-      return {
-        key,
-        isoDate: d.toISOString().slice(0, 10),
-        displayDate: `${MONTHS_SHORT[d.getMonth()]} ${d.getDate()}`,
-        name: DAY_LABEL[key],
-        index: i,
-      };
-    });
-
+    const rows = buildShiftRowsForWeek(hours, { reference, splitIntoShifts });
     const created = await withTx(req, async (tx) => {
       // Wipe EVERY shift in this tenant. Regenerate's contract is "start
       // fresh" — old shifts from prior weeks (especially seeded legacy
       // data) would otherwise linger and confuse the list view. If the
       // caller wants to preserve history, they should export first.
-      await Shift.destroy({
-        where: {},
-        truncate: false,
-        transaction: tx,
-      });
-
-      const rows = [];
-      for (const day of dates) {
-        const h = hours[day.key];
-        if (!h || h.closed) continue;
-        const open = h.open;
-        const close = h.close;
-        const openMin = hhmmToMinutes(open);
-        const closeMin = hhmmToMinutes(close);
-        const totalMin = closeMin - openMin;
-        if (totalMin <= 0) continue;
-
-        if (splitIntoShifts && totalMin > 360) {
-          const midMin = openMin + Math.floor(totalMin / 2);
-          const midH = Math.floor(midMin / 60), midM = midMin % 60;
-          const midHHMM = `${String(midH).padStart(2, '0')}:${String(midM).padStart(2, '0')}`;
-          rows.push({
-            day: day.name, date: day.displayDate, dayIndex: day.index,
-            label: 'Morning',
-            time: `${hhmmToDisplay(open)} - ${hhmmToDisplay(midHHMM)}`,
-            hours: Math.round(((midMin - openMin) / 60) * 10) / 10,
-            color: '#F57F17', status: 'open',
-          });
-          rows.push({
-            day: day.name, date: day.displayDate, dayIndex: day.index,
-            label: 'Evening',
-            time: `${hhmmToDisplay(midHHMM)} - ${hhmmToDisplay(close)}`,
-            hours: Math.round(((closeMin - midMin) / 60) * 10) / 10,
-            color: '#0D47A1', status: 'open',
-          });
-        } else {
-          rows.push({
-            day: day.name, date: day.displayDate, dayIndex: day.index,
-            label: 'Full Day',
-            time: `${hhmmToDisplay(open)} - ${hhmmToDisplay(close)}`,
-            hours: Math.round((totalMin / 60) * 10) / 10,
-            color: '#FF6F00', status: 'open',
-          });
-        }
-      }
-
+      await Shift.destroy({ where: {}, truncate: false, transaction: tx });
       if (rows.length > 0) {
         await Shift.bulkCreate(rows, { transaction: tx });
       }
@@ -397,7 +315,7 @@ router.post('/regenerate-from-hours', async (req, res) => {
     });
 
     res.json({
-      weekStart: monday.toISOString().slice(0, 10),
+      weekStart: currentWeekStart(reference).toISOString().slice(0, 10),
       created,
     });
   } catch (error) {
