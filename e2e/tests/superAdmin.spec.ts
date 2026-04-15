@@ -25,6 +25,7 @@ test.describe('Super admin provisioning', () => {
     const unique = `${Date.now()}-${Math.floor(Math.random() * 1000)}`;
     const tenantName = `Bistro ${unique}`;
     const ownerEmail = `bistro-${unique}@example.local`;
+    const ownerFullName = `Bistro Owner ${unique}`;
     const ownerPassword = 'ChangeMeBistro123!';
 
     await uiLogin(page, USERS.superAdmin.email, USERS.superAdmin.password);
@@ -38,20 +39,46 @@ test.describe('Super admin provisioning', () => {
     await clickModule(page, 'Platform Admin');
     await clickSidebar(page, 'Tenants');
 
-    // Fill out the create-tenant form
     await expect(page.getByRole('heading', { name: /^tenants$/i })).toBeVisible();
-    await page.locator('form input').nth(0).fill(tenantName); // Name *
-    // Seed an initial owner so the tenant is end-to-end usable
-    const emailInputs = page.locator('form input[type="email"]');
-    await emailInputs.first().fill(ownerEmail);
-    await page.locator('form input[type="password"]').first().fill(ownerPassword);
 
-    await page.getByRole('button', { name: /^create tenant$/i }).click();
+    // Creating a tenant now goes through the 5-step TenantOnboardingWizard
+    // modal, not an inline form. Step order: Basics → Hours → Departments →
+    // Owner → Review. Every wizard interaction is scoped to the modal via its
+    // role="dialog" landmark so it never collides with page-level controls
+    // like the TopBar's tenant-switcher <select>.
+    await page.getByRole('button', { name: /onboard new tenant/i }).click();
+    const wizard = page.getByRole('dialog', { name: /tenant onboarding wizard/i });
+    await expect(wizard).toBeVisible();
+    const nextBtn = wizard.getByRole('button', { name: /^next$/i });
 
-    // Success banner + row in the table
-    await expect(page.getByText(new RegExp(`created tenant.*${escapeRegex(tenantName)}`, 'i'))).toBeVisible({
-      timeout: 15_000,
-    });
+    // Step 1 — Basics: name + niche (currency/timezone defaults are fine).
+    await wizard.getByPlaceholder('e.g. Acme Cafe').fill(tenantName);
+    // Niche is the only <select> inside the wizard.
+    await wizard.locator('select').first().selectOption('restaurant');
+    await nextBtn.click();
+
+    // Step 2 — Operating Hours: accept the niche defaults.
+    await nextBtn.click();
+
+    // Step 3 — Departments: accept the niche defaults.
+    await nextBtn.click();
+
+    // Step 4 — Owner: opt in and seed credentials so the tenant is usable.
+    await wizard.getByRole('checkbox', { name: /create an initial owner/i }).check();
+    await wizard.locator('input[type="email"]').fill(ownerEmail);
+    // Full-name input has no explicit type (defaults to text).
+    await wizard.locator('input:not([type])').fill(ownerFullName);
+    await wizard.locator('input[type="password"]').fill(ownerPassword);
+    await nextBtn.click();
+
+    // Step 5 — Review & Create.
+    await wizard.getByRole('button', { name: /^create tenant$/i }).click();
+
+    // Success banner + row in the table. TenantsList shows
+    // `Onboarded tenant "<name>"` after the wizard's onCreated callback.
+    await expect(
+      page.getByText(new RegExp(`onboarded tenant.*${escapeRegex(tenantName)}`, 'i'))
+    ).toBeVisible({ timeout: 15_000 });
     await expect(page.getByRole('cell', { name: tenantName, exact: true })).toBeVisible();
   });
 
