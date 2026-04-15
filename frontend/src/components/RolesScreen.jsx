@@ -1,7 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { COLORS } from './shared/Colors';
 import Card from './shared/Card';
-import Badge from './shared/Badge';
 import PageHeader from './shared/PageHeader';
 import Button from './shared/Button';
 import { api } from '../api/client';
@@ -20,6 +19,7 @@ const FEATURE_LABELS = {
   inventory: 'Inventory',
   cost_analytics: 'Cost Analytics',
   settings: 'Settings',
+  inventory_settings: 'Inventory Settings',
   emp_dashboard: 'My Dashboard',
   emp_shifts: 'My Shifts',
   emp_clock: 'Clock In/Out',
@@ -36,7 +36,7 @@ const PRIVILEGE_GROUPS = [
   },
   {
     name: 'Inventory Management',
-    features: ['inventory', 'cost_analytics'],
+    features: ['inventory', 'cost_analytics', 'inventory_settings'],
   },
   {
     name: 'Settings',
@@ -47,6 +47,19 @@ const PRIVILEGE_GROUPS = [
     features: ['emp_dashboard', 'emp_shifts', 'emp_clock', 'emp_timesheet', 'emp_paystubs', 'emp_leave'],
   },
 ];
+
+// Backend returns role.privileges as an array of rows from the Sequelize
+// include; the rest of this component works with the {feature: boolean} shape.
+// Normalize once on the way in.
+const normalizeRole = (role) => ({
+  ...role,
+  privileges: Array.isArray(role.privileges)
+    ? role.privileges.reduce((acc, p) => {
+        acc[p.feature] = !!p.allowed;
+        return acc;
+      }, {})
+    : role.privileges || {},
+});
 
 // ─── Toggle Switch component (same pattern as WhatIfScreen) ───
 const ToggleSwitch = ({ checked, onChange }) => (
@@ -211,10 +224,6 @@ const RoleCard = ({ role, onTogglePrivilege, onDelete }) => {
               {'\uD83D\uDD12'}
             </span>
           )}
-          <Badge
-            text={`${role.employeeCount || 0} employee${(role.employeeCount || 0) !== 1 ? 's' : ''}`}
-            color={COLORS.primary}
-          />
         </div>
         {!role.isSystem && (
           <Button variant="danger" onClick={() => onDelete(role.id)} style={{ padding: '6px 14px', fontSize: 13 }}>
@@ -292,7 +301,7 @@ const RolesScreen = () => {
   const fetchRoles = async () => {
     try {
       const data = await api.get('/roles');
-      setRoles(data);
+      setRoles(data.map(normalizeRole));
     } catch (err) {
       setError(err.message);
     } finally {
@@ -330,7 +339,7 @@ const RolesScreen = () => {
 
   const handleCreateRole = async (name) => {
     const newRole = await api.post('/roles', { name });
-    setRoles((prev) => [...prev, newRole]);
+    setRoles((prev) => [...prev, normalizeRole(newRole)]);
   };
 
   const handleDeleteRole = async (roleId) => {
