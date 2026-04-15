@@ -120,18 +120,33 @@ function dayLabel(v) {
   return `${v.open} – ${v.close}`;
 }
 
-const STEP_TITLES = [
+const STEP_TITLES_ONBOARD = [
   'Basics',
   'Operating Hours',
   'Departments',
   'Initial Owner',
   'Review',
 ];
+const STEP_TITLES_EDIT = [
+  'Basics',
+  'Operating Hours',
+  'Departments',
+  'Members',
+  'Review',
+];
 
-const TenantOnboardingWizard = ({ onClose, onCreated }) => {
+const TenantOnboardingWizard = ({
+  onClose,
+  onCreated,
+  // Edit mode: pass mode='edit' + tenantId. Onboarding is the default.
+  mode = 'onboard',
+  tenantId = null,
+}) => {
+  const isEdit = mode === 'edit';
   const [step, setStep] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState(null);
+  const [loading, setLoading] = useState(isEdit); // show spinner while we GET existing tenant
 
   const [basics, setBasics] = useState({
     name: '',
@@ -148,13 +163,45 @@ const TenantOnboardingWizard = ({ onClose, onCreated }) => {
     fullName: '',
     password: '',
   });
+  const [members, setMembers] = useState([]); // for edit mode
   const [newDept, setNewDept] = useState('');
 
-  // When the niche changes before the user has diverged, pre-seed steps 2 and 3.
+  // Load existing tenant on mount in edit mode.
+  React.useEffect(() => {
+    if (!isEdit || !tenantId) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const t = await api.get(`/admin/tenants/${tenantId}`);
+        if (cancelled) return;
+        setBasics({
+          name: t.name || '',
+          businessType: t.businessType || '',
+          currency: t.currency || 'USD',
+          timezone: t.timezone || 'UTC',
+        });
+        if (t.operatingHours) setOperatingHours(t.operatingHours);
+        if (Array.isArray(t.departments)) setDepartments(t.departments);
+        setMembers(Array.isArray(t.members) ? t.members : []);
+      } catch (err) {
+        if (!cancelled) setError(err?.message || 'Failed to load tenant');
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [isEdit, tenantId]);
+
+  // In onboarding mode, changing the niche pre-seeds hours and departments
+  // from that niche's defaults. In edit mode we do NOT auto-overwrite the
+  // user's existing customizations — they can use the Reset buttons if they
+  // want the niche defaults back.
   const onNicheChange = (niche) => {
     setBasics((b) => ({ ...b, businessType: niche }));
-    setOperatingHours(defaultHoursFor(niche));
-    setDepartments(defaultDepartmentsFor(niche));
+    if (!isEdit) {
+      setOperatingHours(defaultHoursFor(niche));
+      setDepartments(defaultDepartmentsFor(niche));
+    }
   };
 
   const validateStep = () => {
@@ -186,6 +233,26 @@ const TenantOnboardingWizard = ({ onClose, onCreated }) => {
     setError(null);
     setSubmitting(true);
     try {
+      if (isEdit) {
+        // Two PUTs in sequence: basics on the Tenant registry row, then
+        // hours+departments inside the tenant's schema. Not atomic across
+        // both, but each is atomic on its own — if the second fails the
+        // caller sees the error and can retry without corrupting state.
+        await api.put(`/admin/tenants/${tenantId}`, {
+          name: basics.name.trim(),
+          businessType: basics.businessType,
+          currency: basics.currency || 'USD',
+          timezone: basics.timezone || 'UTC',
+        });
+        await api.put(`/admin/tenants/${tenantId}/settings`, {
+          operatingHours,
+          departments: departments.filter((d) => d.trim().length > 0),
+        });
+        onCreated && onCreated({ tenant: { id: tenantId, name: basics.name } });
+        onClose && onClose();
+        return;
+      }
+
       const payload = {
         name: basics.name.trim(),
         businessType: basics.businessType,
@@ -203,7 +270,7 @@ const TenantOnboardingWizard = ({ onClose, onCreated }) => {
       onCreated && onCreated(res);
       onClose && onClose();
     } catch (err) {
-      setError(err?.message || 'Failed to create tenant');
+      setError(err?.message || (isEdit ? 'Failed to save tenant' : 'Failed to create tenant'));
     } finally {
       setSubmitting(false);
     }
@@ -231,26 +298,31 @@ const TenantOnboardingWizard = ({ onClose, onCreated }) => {
         aria-label="Tenant onboarding wizard"
       >
         <header style={modalHeader}>
-          <h2 style={{ margin: 0, fontSize: 18 }}>Onboard New Tenant</h2>
+          <h2 style={{ margin: 0, fontSize: 18 }}>
+            {isEdit ? `Edit Tenant${basics.name ? `: ${basics.name}` : ''}` : 'Onboard New Tenant'}
+          </h2>
           <button type="button" onClick={onClose} style={closeBtn} aria-label="Close">×</button>
         </header>
 
-        <StepTabs step={step} />
+        <StepTabs step={step} isEdit={isEdit} />
 
         <section style={{ padding: 20, overflow: 'auto', flex: 1 }}>
           {error && (
             <div role="alert" style={errorBanner}>{error}</div>
           )}
+          {loading && (
+            <div style={{ color: COLORS.textSecondary, fontSize: 13 }}>Loading tenant…</div>
+          )}
 
-          {step === 0 && (
+          {!loading && step === 0 && (
             <Step1Basics basics={basics} setBasics={setBasics} onNicheChange={onNicheChange} />
           )}
 
-          {step === 1 && (
+          {!loading && step === 1 && (
             <Step2Hours value={operatingHours} onChange={setOperatingHours} niche={basics.businessType} />
           )}
 
-          {step === 2 && (
+          {!loading && step === 2 && (
             <Step3Departments
               departments={departments}
               setDepartments={setDepartments}
@@ -261,16 +333,21 @@ const TenantOnboardingWizard = ({ onClose, onCreated }) => {
             />
           )}
 
-          {step === 3 && (
+          {!loading && step === 3 && !isEdit && (
             <Step4Owner owner={owner} setOwner={setOwner} />
           )}
+          {!loading && step === 3 && isEdit && (
+            <Step4Members members={members} />
+          )}
 
-          {step === 4 && (
+          {!loading && step === 4 && (
             <Step5Review
               basics={basics}
               operatingHours={operatingHours}
               departments={departments}
               owner={owner}
+              members={members}
+              isEdit={isEdit}
             />
           )}
         </section>
@@ -297,7 +374,9 @@ const TenantOnboardingWizard = ({ onClose, onCreated }) => {
               style={primaryBtn}
               disabled={submitting}
             >
-              {submitting ? 'Creating…' : 'Create Tenant'}
+              {submitting
+                ? (isEdit ? 'Saving…' : 'Creating…')
+                : (isEdit ? 'Save Changes' : 'Create Tenant')}
             </button>
           )}
         </footer>
@@ -308,27 +387,30 @@ const TenantOnboardingWizard = ({ onClose, onCreated }) => {
 
 // ─── Sub-components ──────────────────────────────────────────────────
 
-const StepTabs = ({ step }) => (
-  <div style={{
-    display: 'flex',
-    borderBottom: `1px solid ${COLORS.border}`,
-    background: '#F7F9FC',
-  }}>
-    {STEP_TITLES.map((t, i) => (
-      <div key={t} style={{
-        flex: 1,
-        padding: '10px 12px',
-        fontSize: 12,
-        fontWeight: 600,
-        color: i === step ? COLORS.primary : COLORS.textSecondary,
-        borderBottom: i === step ? `2px solid ${COLORS.primary}` : '2px solid transparent',
-        textAlign: 'center',
-      }}>
-        {i + 1}. {t}
-      </div>
-    ))}
-  </div>
-);
+const StepTabs = ({ step, isEdit }) => {
+  const titles = isEdit ? STEP_TITLES_EDIT : STEP_TITLES_ONBOARD;
+  return (
+    <div style={{
+      display: 'flex',
+      borderBottom: `1px solid ${COLORS.border}`,
+      background: '#F7F9FC',
+    }}>
+      {titles.map((t, i) => (
+        <div key={t} style={{
+          flex: 1,
+          padding: '10px 12px',
+          fontSize: 12,
+          fontWeight: 600,
+          color: i === step ? COLORS.primary : COLORS.textSecondary,
+          borderBottom: i === step ? `2px solid ${COLORS.primary}` : '2px solid transparent',
+          textAlign: 'center',
+        }}>
+          {i + 1}. {t}
+        </div>
+      ))}
+    </div>
+  );
+};
 
 const Step1Basics = ({ basics, setBasics, onNicheChange }) => (
   <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
@@ -492,7 +574,47 @@ const Step4Owner = ({ owner, setOwner }) => (
   </div>
 );
 
-const Step5Review = ({ basics, operatingHours, departments, owner }) => {
+// Edit-mode members step: read-only list of who currently has access to
+// this tenant. Add/remove memberships still happens on the Users admin
+// screen; this step just confirms what's there.
+const Step4Members = ({ members }) => (
+  <div>
+    <p style={helpText}>
+      Users who currently have a membership for this tenant. Add or remove
+      memberships from the <strong>Users</strong> page.
+    </p>
+    {members.length === 0 ? (
+      <div style={{ fontSize: 13, color: COLORS.textSecondary }}>
+        No members yet.
+      </div>
+    ) : (
+      <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
+        <thead>
+          <tr style={{ background: '#F7F9FC' }}>
+            <th style={{ textAlign: 'left', padding: '8px 10px' }}>Email</th>
+            <th style={{ textAlign: 'left', padding: '8px 10px' }}>Name</th>
+            <th style={{ textAlign: 'left', padding: '8px 10px' }}>Super?</th>
+            <th style={{ textAlign: 'left', padding: '8px 10px' }}>Since</th>
+          </tr>
+        </thead>
+        <tbody>
+          {members.map((m) => (
+            <tr key={m.membershipId} style={{ borderTop: `1px solid ${COLORS.border}` }}>
+              <td style={{ padding: '8px 10px' }}>{m.user?.email || '—'}</td>
+              <td style={{ padding: '8px 10px' }}>{m.user?.fullName || '—'}</td>
+              <td style={{ padding: '8px 10px' }}>{m.user?.isSuperAdmin ? 'Yes' : ''}</td>
+              <td style={{ padding: '8px 10px' }}>
+                {m.createdAt ? new Date(m.createdAt).toLocaleDateString() : '—'}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    )}
+  </div>
+);
+
+const Step5Review = ({ basics, operatingHours, departments, owner, members, isEdit }) => {
   const dayRows = [
     ['mon', 'Monday'], ['tue', 'Tuesday'], ['wed', 'Wednesday'], ['thu', 'Thursday'],
     ['fri', 'Friday'], ['sat', 'Saturday'], ['sun', 'Sunday'],
@@ -527,13 +649,16 @@ const Step5Review = ({ basics, operatingHours, departments, owner }) => {
         </div>
       </div>
       <div style={reviewSection}>
-        <div style={reviewLabel}>Initial Owner</div>
+        <div style={reviewLabel}>{isEdit ? `Members (${(members || []).length})` : 'Initial Owner'}</div>
         <div style={reviewBody}>
-          {!owner.provideOwner && <em>None — will be added later.</em>}
-          {owner.provideOwner && (
-            <>
-              <strong>{owner.fullName}</strong> ({owner.email})
-            </>
+          {isEdit ? (
+            (members || []).length === 0
+              ? <em>No members.</em>
+              : (members || []).map((m) => m.user?.email || 'unknown').join(', ')
+          ) : (
+            !owner.provideOwner
+              ? <em>None — will be added later.</em>
+              : <><strong>{owner.fullName}</strong> ({owner.email})</>
           )}
         </div>
       </div>

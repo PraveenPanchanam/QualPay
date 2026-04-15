@@ -55,6 +55,7 @@ const TenantsList = () => {
   // banner after a successful onboarding returns from the wizard.
   const [createOk, setCreateOk] = useState(null);
   const [showWizard, setShowWizard] = useState(false);
+  const [editingTenantId, setEditingTenantId] = useState(null);
   // { tenantId: errorMessage } — surfaced inline next to the row that failed
   const [rowErrors, setRowErrors] = useState({});
 
@@ -102,9 +103,21 @@ const TenantsList = () => {
     <div style={{ padding: 24 }}>
       {showWizard && (
         <TenantOnboardingWizard
+          mode="onboard"
           onClose={() => setShowWizard(false)}
           onCreated={(res) => {
             setCreateOk(`Onboarded tenant “${res?.tenant?.name || 'new'}”`);
+            loadTenants();
+          }}
+        />
+      )}
+      {editingTenantId && (
+        <TenantOnboardingWizard
+          mode="edit"
+          tenantId={editingTenantId}
+          onClose={() => setEditingTenantId(null)}
+          onCreated={(res) => {
+            setCreateOk(`Saved changes to “${res?.tenant?.name || 'tenant'}”`);
             loadTenants();
           }}
         />
@@ -178,17 +191,18 @@ const TenantsList = () => {
               <th style={thStyle}>Schema</th>
               <th style={thStyle}>Status</th>
               <th style={thStyle}>Created</th>
+              <th style={thStyle}>Actions</th>
             </tr>
           </thead>
           <tbody>
             {loading && (
               <tr>
-                <td style={tdStyle} colSpan={5}>Loading…</td>
+                <td style={tdStyle} colSpan={6}>Loading…</td>
               </tr>
             )}
             {!loading && tenants.length === 0 && (
               <tr>
-                <td style={tdStyle} colSpan={5}>No tenants yet.</td>
+                <td style={tdStyle} colSpan={6}>No tenants yet.</td>
               </tr>
             )}
             {tenants.map((t) => (
@@ -239,6 +253,24 @@ const TenantsList = () => {
                 </td>
                 <td style={tdStyle}>
                   {t.createdAt ? new Date(t.createdAt).toLocaleDateString() : '—'}
+                </td>
+                <td style={tdStyle}>
+                  <button
+                    type="button"
+                    onClick={() => setEditingTenantId(t.id)}
+                    style={{
+                      background: 'white',
+                      color: COLORS.primary,
+                      border: `1px solid ${COLORS.primary}`,
+                      borderRadius: 6,
+                      padding: '6px 10px',
+                      fontSize: 12,
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    Edit
+                  </button>
                 </td>
               </tr>
             ))}

@@ -214,6 +214,128 @@ router.post('/tenants', async (req, res) => {
   }
 });
 
+// GET a single tenant's full detail, including operating hours and
+// departments read from the tenant's schema. Used by the admin edit flow
+// to pre-populate the wizard.
+router.get('/tenants/:id', async (req, res) => {
+  try {
+    const tenant = await Tenant.findByPk(req.params.id);
+    if (!tenant) return res.status(404).json({ error: 'Tenant not found' });
+
+    const { TenantSetting } = require('../models');
+    const settings = await sequelize.transaction(async (tx) => {
+      // SET LOCAL so the reads land in the tenant's schema.
+      await sequelize.query(
+        `SET LOCAL search_path TO "${tenant.schemaName}", public`,
+        { transaction: tx }
+      );
+      const rows = await TenantSetting.findAll({
+        where: { key: ['operating_hours', 'departments'] },
+        transaction: tx,
+      });
+      const out = {};
+      for (const r of rows) {
+        try { out[r.key] = JSON.parse(r.value); } catch (_) { out[r.key] = null; }
+      }
+      return out;
+    });
+
+    // Memberships (public-schema association) — who currently has access.
+    const memberships = await TenantMembership.findAll({
+      where: { tenantId: tenant.id },
+      include: [{ association: 'user', attributes: ['id', 'email', 'fullName', 'isSuperAdmin'] }],
+    });
+
+    // Fall back to niche defaults if a setting is missing so the edit UI has
+    // sensible starting values rather than an empty form.
+    const operatingHours = settings.operating_hours || getOperatingHoursForNiche(tenant.businessType);
+    const departments = Array.isArray(settings.departments) ? settings.departments
+      : getDepartmentsForNiche(tenant.businessType);
+
+    res.json({
+      ...publicTenant(tenant),
+      operatingHours,
+      departments,
+      members: memberships.map((m) => ({
+        membershipId: m.id,
+        user: m.user ? publicUser(m.user) : null,
+        createdAt: m.createdAt,
+      })),
+    });
+  } catch (err) {
+    console.error('get tenant detail error:', err);
+    res.status(500).json({ error: 'Failed to fetch tenant' });
+  }
+});
+
+// Super admin overwrites a tenant's operating hours and/or departments.
+// Mirrors the tenant-scoped /api/settings/{operating-hours,departments}
+// endpoints but works for ANY tenant (not just the caller's).
+router.put('/tenants/:id/settings', async (req, res) => {
+  try {
+    const tenant = await Tenant.findByPk(req.params.id);
+    if (!tenant) return res.status(404).json({ error: 'Tenant not found' });
+
+    const { operatingHours, departments } = req.body || {};
+    if (operatingHours !== undefined) {
+      const check = validateOperatingHours(operatingHours);
+      if (!check.ok) return res.status(400).json({ error: `operatingHours: ${check.error}` });
+    }
+    let cleanDepartments = null;
+    if (departments !== undefined) {
+      if (!Array.isArray(departments)) {
+        return res.status(400).json({ error: 'departments must be an array of strings' });
+      }
+      cleanDepartments = departments
+        .map((d) => (typeof d === 'string' ? d.trim() : ''))
+        .filter((d) => d.length > 0 && d.length <= 80);
+    }
+
+    const { TenantSetting } = require('../models');
+    await sequelize.transaction(async (tx) => {
+      await sequelize.query(
+        `SET LOCAL search_path TO "${tenant.schemaName}", public`,
+        { transaction: tx }
+      );
+      if (operatingHours !== undefined) {
+        const [found, created] = await TenantSetting.findOrCreate({
+          where: { key: 'operating_hours' },
+          defaults: {
+            tenantId: 1, key: 'operating_hours',
+            value: JSON.stringify(operatingHours), isSensitive: false,
+          },
+          transaction: tx,
+        });
+        if (!created) {
+          found.value = JSON.stringify(operatingHours);
+          await found.save({ transaction: tx });
+        }
+      }
+      if (cleanDepartments !== null) {
+        const [found, created] = await TenantSetting.findOrCreate({
+          where: { key: 'departments' },
+          defaults: {
+            tenantId: 1, key: 'departments',
+            value: JSON.stringify(cleanDepartments), isSensitive: false,
+          },
+          transaction: tx,
+        });
+        if (!created) {
+          found.value = JSON.stringify(cleanDepartments);
+          await found.save({ transaction: tx });
+        }
+      }
+    });
+    res.json({
+      operatingHours: operatingHours !== undefined ? operatingHours : undefined,
+      departments: cleanDepartments !== null ? cleanDepartments : undefined,
+    });
+  } catch (err) {
+    console.error('update tenant settings error:', err);
+    res.status(500).json({ error: 'Failed to update tenant settings' });
+  }
+});
+
 // Reset a tenant's operating hours to the niche defaults. Parallel to
 // reset-departments — explicit so niche changes never silently overwrite
 // a tenant's customized schedule.
