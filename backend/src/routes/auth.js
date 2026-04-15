@@ -106,7 +106,28 @@ router.post('/select-tenant', async (req, res) => {
     }
 
     const { tenantId } = req.body || {};
-    if (!tenantId) return res.status(400).json({ error: 'tenantId required' });
+    // Special case: super admin sending tenantId: null means "switch to
+    // platform mode" — issue a token with no tenant scope. Regular users
+    // can't do this (they always need a tenant).
+    if (tenantId === null || tenantId === undefined) {
+      if (!isSuperAdminFromToken) {
+        return res.status(400).json({ error: 'tenantId required' });
+      }
+      const user = await User.findByPk(userId);
+      if (!user || !user.isSuperAdmin) {
+        // Second DB-check so a super-admin token stolen after demotion can't
+        // re-enter platform mode.
+        return res.status(403).json({ error: 'Super admin required for platform mode' });
+      }
+      const platformToken = signAuthToken({
+        userId, tenantId: null, isSuperAdmin: true,
+      });
+      return res.json({
+        token: platformToken,
+        user: publicUser(user),
+        tenant: null,
+      });
+    }
 
     // Check order matters. Non-super-admins must NOT learn whether a tenantId
     // corresponds to a real tenant (or its suspended status) unless they are a

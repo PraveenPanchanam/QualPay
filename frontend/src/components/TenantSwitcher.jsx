@@ -66,19 +66,26 @@ const TenantSwitcher = () => {
     if (value === currentValue) return;
 
     if (value === PLATFORM_VALUE) {
-      // Clear tenant locally but keep token. Reload so all hooks refetch.
-      localStorage.removeItem('qualpay_tenant');
-      window.location.reload();
+      // Back to platform mode: re-issue a tenantId=null token via the
+      // select-tenant endpoint (the backend accepts null for super admin).
+      // Clearing only localStorage would leave the old tenant-scoped JWT
+      // in place; the next /api/* call would still route into that tenant.
+      try {
+        await selectTenant(null);
+        window.location.reload();
+      } catch (err) {
+        // eslint-disable-next-line no-alert
+        alert(err?.message || 'Failed to switch to platform mode');
+      }
       return;
     }
 
-    const id = Number(value);
-    if (!Number.isFinite(id)) return;
+    // Tenant IDs are UUIDs (strings) — pass through as-is. A previous
+    // Number() coercion produced NaN and silently did nothing.
     try {
-      await selectTenant(id);
+      await selectTenant(value);
       window.location.reload();
     } catch (err) {
-      // Non-fatal — caller will see the old state; surface a minimal alert.
       // eslint-disable-next-line no-alert
       alert(err?.message || 'Failed to switch tenant');
     }
