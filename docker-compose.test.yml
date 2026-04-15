@@ -1,3 +1,11 @@
+# Project name is pinned here so the test stack gets its own Docker network
+# (qualpay-e2e_default) instead of joining the dev stack's default network.
+# Without this, the `backend` alias on backend-test collides with the dev
+# stack's `backend` service and frontend-test's nginx round-robins between
+# the two backends — causing JWT signature mismatches, random 401s, and the
+# dreaded "stuck on login screen" e2e failures.
+name: qualpay-e2e
+
 services:
   # PostgreSQL database — tmpfs so each run starts from a clean slate.
   db-test:
