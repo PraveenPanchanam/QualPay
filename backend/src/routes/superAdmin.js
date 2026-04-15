@@ -6,6 +6,7 @@ const { User, Tenant, TenantMembership } = require('../models');
 const { hashPassword } = require('../utils/password');
 const { slugifySchemaName } = require('../utils/schemaName');
 const { createTenantSchema } = require('../tenantSchema');
+const { getDepartmentsForNiche } = require('../constants/nicheDepartments');
 
 // Hash a password and surface validation errors (empty / over 72 bytes) as 400
 // rather than letting hashPassword's throw fall through to a 500.
@@ -142,6 +143,27 @@ router.post('/tenants', async (req, res) => {
           { transaction: tx }
         );
       }
+
+      // Seed tenant-scoped defaults inside the new schema. We switch the
+      // transaction's search_path to the tenant schema so TenantSetting.create
+      // lands in the new tenant's table (not public).
+      const defaults = getDepartmentsForNiche(businessType);
+      if (defaults.length > 0) {
+        await sequelize.query(
+          `SET LOCAL search_path TO "${schemaName}", public`,
+          { transaction: tx }
+        );
+        const { TenantSetting } = require('../models');
+        await TenantSetting.create(
+          {
+            tenantId: 1, // vestigial single-tenant column; search_path is the real scope
+            key: 'departments',
+            value: JSON.stringify(defaults),
+            isSensitive: false,
+          },
+          { transaction: tx }
+        );
+      }
       return { tenant, owner };
     });
 
@@ -157,6 +179,46 @@ router.post('/tenants', async (req, res) => {
     }
     console.error('create tenant error:', err);
     res.status(500).json({ error: 'Failed to create tenant' });
+  }
+});
+
+// Reset a tenant's departments to the niche defaults. Explicit so we never
+// accidentally overwrite a tenant's customized list when they edit their niche.
+router.post('/tenants/:id/reset-departments', async (req, res) => {
+  try {
+    const tenant = await Tenant.findByPk(req.params.id);
+    if (!tenant) return res.status(404).json({ error: 'Tenant not found' });
+    const defaults = getDepartmentsForNiche(tenant.businessType);
+    if (defaults.length === 0) {
+      return res.status(400).json({
+        error: `No default departments defined for niche "${tenant.businessType || '(none)'}"`,
+      });
+    }
+    const { TenantSetting } = require('../models');
+    await sequelize.transaction(async (tx) => {
+      await sequelize.query(
+        `SET LOCAL search_path TO "${tenant.schemaName}", public`,
+        { transaction: tx }
+      );
+      const [found, created] = await TenantSetting.findOrCreate({
+        where: { key: 'departments' },
+        defaults: {
+          tenantId: 1,
+          key: 'departments',
+          value: JSON.stringify(defaults),
+          isSensitive: false,
+        },
+        transaction: tx,
+      });
+      if (!created) {
+        found.value = JSON.stringify(defaults);
+        await found.save({ transaction: tx });
+      }
+    });
+    res.json({ departments: defaults });
+  } catch (err) {
+    console.error('reset departments error:', err);
+    res.status(500).json({ error: 'Failed to reset departments' });
   }
 });
 
