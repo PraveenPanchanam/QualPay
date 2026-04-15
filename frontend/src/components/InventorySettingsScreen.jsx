@@ -392,14 +392,29 @@ const InventorySettingsScreen = () => {
     }
   };
 
-  /* Run sweep now */
+  /* Live sweep progress */
+  const [sweepLive, setSweepLive] = useState(null);
+
+  /* Run sweep now — fires the request and starts polling progress */
   const handleRunSweep = async () => {
     setSweeping(true);
     setSweepResult(null);
+    setSweepLive(null);
+
+    // Start polling progress immediately
+    const pollInterval = setInterval(async () => {
+      try {
+        const progress = await api.get("/gdrive/sweep-progress");
+        setSweepLive(progress);
+        if (!progress.running && progress.completedAt) {
+          clearInterval(pollInterval);
+        }
+      } catch {}
+    }, 2000);
+
     try {
       const result = await api.post("/gdrive/auto-sweep", {});
       setSweepResult({ ok: true, data: result });
-      // Refresh status
       try {
         const status = await api.get("/gdrive/sweep-status");
         setSweepStatus(status);
@@ -407,6 +422,12 @@ const InventorySettingsScreen = () => {
     } catch (err) {
       setSweepResult({ ok: false, msg: err.message || "Sweep failed." });
     } finally {
+      clearInterval(pollInterval);
+      // One final progress fetch
+      try {
+        const progress = await api.get("/gdrive/sweep-progress");
+        setSweepLive(progress);
+      } catch {}
       setSweeping(false);
     }
   };
@@ -909,53 +930,119 @@ const InventorySettingsScreen = () => {
             </div>
           </div>
 
-          {/* Run Sweep Now + Status */}
-          <div style={{ display: "flex", gap: 16, alignItems: "flex-start", flexWrap: "wrap" }}>
-            <div>
-              <button
-                onClick={handleRunSweep}
-                disabled={sweeping || gdriveFolders.length === 0}
-                style={{
-                  ...btnBase,
-                  background: "#2E7D32",
-                  color: "#fff",
-                  border: "none",
-                  opacity: sweeping || gdriveFolders.length === 0 ? 0.6 : 1,
-                }}
-                onMouseEnter={(e) => { if (!sweeping && gdriveFolders.length > 0) e.target.style.opacity = 0.85; }}
-                onMouseLeave={(e) => { e.target.style.opacity = sweeping || gdriveFolders.length === 0 ? 0.6 : 1; }}
-              >
-                {sweeping && <Spinner />}
-                {sweeping ? "Sweeping..." : "Run Sweep Now"}
-              </button>
-              {sweepResult && (
-                <div
-                  style={{
-                    fontSize: 13,
-                    fontWeight: 500,
-                    marginTop: 8,
-                    color: sweepResult.ok ? "#2E7D32" : COLORS.error,
-                  }}
-                >
-                  {sweepResult.ok
-                    ? `Done: ${sweepResult.data.newFilesFound} new files found, ${sweepResult.data.saved} saved, ${sweepResult.data.failed} failed${sweepResult.data.dedupMerged ? `, ${sweepResult.data.dedupMerged} dedup merged` : ""}`
-                    : sweepResult.msg}
+          {/* Run Sweep Now */}
+          <div style={{ marginBottom: 16 }}>
+            <button
+              onClick={handleRunSweep}
+              disabled={sweeping || gdriveFolders.length === 0}
+              style={{
+                ...btnBase,
+                background: "#2E7D32",
+                color: "#fff",
+                border: "none",
+                opacity: sweeping || gdriveFolders.length === 0 ? 0.6 : 1,
+              }}
+              onMouseEnter={(e) => { if (!sweeping && gdriveFolders.length > 0) e.target.style.opacity = 0.85; }}
+              onMouseLeave={(e) => { e.target.style.opacity = sweeping || gdriveFolders.length === 0 ? 0.6 : 1; }}
+            >
+              {sweeping && <Spinner />}
+              {sweeping ? "Sweeping..." : "Run Sweep Now"}
+            </button>
+          </div>
+
+          {/* Live Progress Panel — shown during sweep */}
+          {sweepLive && sweepLive.running && (
+            <div style={{
+              padding: 16, marginBottom: 16, borderRadius: 10,
+              background: COLORS.primary + '08', border: `2px solid ${COLORS.primary}30`,
+            }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+                <div style={{ fontSize: 15, fontWeight: 700, color: COLORS.primary }}>
+                  Scanning in progress...
+                </div>
+                <div style={{ fontSize: 13, color: COLORS.textSecondary }}>
+                  File {sweepLive.currentFile} of {sweepLive.totalFiles}
+                </div>
+              </div>
+
+              {/* Progress bar */}
+              <div style={{ height: 8, background: '#e0e0e0', borderRadius: 4, marginBottom: 12, overflow: 'hidden' }}>
+                <div style={{
+                  height: '100%', borderRadius: 4,
+                  background: COLORS.primary,
+                  width: sweepLive.totalFiles > 0 ? `${(sweepLive.currentFile / sweepLive.totalFiles) * 100}%` : '0%',
+                  transition: 'width 0.5s ease',
+                }} />
+              </div>
+
+              {/* Current file */}
+              <div style={{ fontSize: 13, marginBottom: 12, display: 'flex', alignItems: 'center', gap: 8 }}>
+                <span style={{
+                  display: 'inline-block', width: 8, height: 8, borderRadius: '50%',
+                  background: sweepLive.currentStatus === 'scanning' ? '#FF6F00' : sweepLive.currentStatus === 'saving' ? '#2E7D32' : sweepLive.currentStatus.startsWith('retrying') ? '#E65100' : COLORS.primary,
+                  animation: 'pulse 1s infinite',
+                }} />
+                <strong>{sweepLive.currentFileName}</strong>
+                <span style={{ color: COLORS.textSecondary }}>— {sweepLive.currentStatus}</span>
+              </div>
+
+              {/* Completed files list */}
+              {sweepLive.results && sweepLive.results.length > 0 && (
+                <div style={{ maxHeight: 200, overflowY: 'auto', fontSize: 12 }}>
+                  {sweepLive.results.map((r, i) => (
+                    <div key={i} style={{
+                      display: 'flex', justifyContent: 'space-between', alignItems: 'center',
+                      padding: '6px 8px', borderBottom: `1px solid ${COLORS.border}`,
+                      background: r.status === 'failed' ? COLORS.error + '08' : 'transparent',
+                    }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                        <span style={{
+                          fontSize: 14,
+                          color: r.status === 'failed' ? COLORS.error : r.score >= 80 ? '#2E7D32' : '#FF6F00',
+                        }}>
+                          {r.status === 'failed' ? '✗' : r.score >= 80 ? '✓' : '⚠'}
+                        </span>
+                        <span>{r.fileName}</span>
+                      </div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 12, color: COLORS.textSecondary }}>
+                        {r.vendor && <span>{r.vendor}</span>}
+                        {r.total > 0 && <span>${Number(r.total).toFixed(2)}</span>}
+                        <span style={{
+                          padding: '2px 8px', borderRadius: 10, fontSize: 11, fontWeight: 600,
+                          background: r.score >= 80 ? '#2E7D3220' : r.score >= 50 ? '#FF6F0020' : COLORS.error + '20',
+                          color: r.score >= 80 ? '#2E7D32' : r.score >= 50 ? '#FF6F00' : COLORS.error,
+                        }}>
+                          {r.score ?? '—'}
+                        </span>
+                      </div>
+                    </div>
+                  ))}
                 </div>
               )}
             </div>
+          )}
 
-            {/* Last Sweep Status */}
+          {/* Sweep complete result */}
+          {sweepResult && (
+            <div style={{
+              fontSize: 13, fontWeight: 500, marginBottom: 16, padding: '10px 16px', borderRadius: 8,
+              background: sweepResult.ok ? '#2E7D3210' : COLORS.error + '10',
+              border: `1px solid ${sweepResult.ok ? '#2E7D3230' : COLORS.error + '30'}`,
+              color: sweepResult.ok ? '#2E7D32' : COLORS.error,
+            }}>
+              {sweepResult.ok
+                ? `Done: ${sweepResult.data.newFilesFound} new files found, ${sweepResult.data.saved} saved, ${sweepResult.data.failed} failed${sweepResult.data.dedupMerged ? `, ${sweepResult.data.dedupMerged} dedup merged` : ""}`
+                : sweepResult.msg}
+            </div>
+          )}
+
+          {/* Sweep Status */}
+          <div style={{ display: "flex", gap: 16, alignItems: "flex-start", flexWrap: "wrap" }}>
             {sweepStatus && (
-              <div
-                style={{
-                  flex: 1,
-                  minWidth: 240,
-                  padding: "12px 16px",
-                  background: "#f8f9fb",
-                  borderRadius: 8,
-                  border: `1px solid ${COLORS.border}`,
-                }}
-              >
+              <div style={{
+                flex: 1, minWidth: 240, padding: "12px 16px",
+                background: "#f8f9fb", borderRadius: 8, border: `1px solid ${COLORS.border}`,
+              }}>
                 <div style={{ fontWeight: 600, fontSize: 13, color: COLORS.textPrimary, marginBottom: 6 }}>
                   Sweep Status
                 </div>
