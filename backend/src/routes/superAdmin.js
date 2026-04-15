@@ -7,6 +7,10 @@ const { hashPassword } = require('../utils/password');
 const { slugifySchemaName } = require('../utils/schemaName');
 const { createTenantSchema } = require('../tenantSchema');
 const { getDepartmentsForNiche } = require('../constants/nicheDepartments');
+const {
+  getOperatingHoursForNiche,
+  validateOperatingHours,
+} = require('../constants/nicheOperatingHours');
 
 // Hash a password and surface validation errors (empty / over 72 bytes) as 400
 // rather than letting hashPassword's throw fall through to a 500.
@@ -74,9 +78,22 @@ router.post('/tenants', async (req, res) => {
     ownerEmail,
     ownerPassword,
     ownerFullName,
+    operatingHours,       // optional — from onboarding wizard
+    departments,          // optional — from onboarding wizard
   } = req.body || {};
   if (!name || typeof name !== 'string' || name.trim() === '') {
     return res.status(400).json({ error: 'name is required' });
+  }
+  // Validate onboarding overrides before we start the transaction so a bad
+  // payload doesn't leave a half-created schema.
+  if (operatingHours !== undefined) {
+    const check = validateOperatingHours(operatingHours);
+    if (!check.ok) return res.status(400).json({ error: `operatingHours: ${check.error}` });
+  }
+  if (departments !== undefined) {
+    if (!Array.isArray(departments)) {
+      return res.status(400).json({ error: 'departments must be an array of strings' });
+    }
   }
   // If ownerEmail is provided, ownerPassword must be too — and vice versa.
   // Otherwise a client sending only ownerEmail would silently skip owner
@@ -144,26 +161,41 @@ router.post('/tenants', async (req, res) => {
         );
       }
 
-      // Seed tenant-scoped defaults inside the new schema. We switch the
-      // transaction's search_path to the tenant schema so TenantSetting.create
-      // lands in the new tenant's table (not public).
-      const defaults = getDepartmentsForNiche(businessType);
-      if (defaults.length > 0) {
-        await sequelize.query(
-          `SET LOCAL search_path TO "${schemaName}", public`,
-          { transaction: tx }
-        );
-        const { TenantSetting } = require('../models');
-        await TenantSetting.create(
-          {
-            tenantId: 1, // vestigial single-tenant column; search_path is the real scope
-            key: 'departments',
-            value: JSON.stringify(defaults),
-            isSensitive: false,
-          },
-          { transaction: tx }
-        );
+      // Seed tenant-scoped defaults inside the new schema. Switch the
+      // transaction's search_path so TenantSetting.create lands in the new
+      // tenant's table (not public).
+      await sequelize.query(
+        `SET LOCAL search_path TO "${schemaName}", public`,
+        { transaction: tx }
+      );
+      const { TenantSetting } = require('../models');
+
+      // Departments: onboarding override > niche default. Skip seeding if
+      // both yield an empty list (e.g., niche 'other' with no override).
+      const effectiveDepartments = Array.isArray(departments) && departments.length > 0
+        ? departments
+            .map((d) => (typeof d === 'string' ? d.trim() : ''))
+            .filter((d) => d.length > 0 && d.length <= 80)
+        : getDepartmentsForNiche(businessType);
+      if (effectiveDepartments.length > 0) {
+        await TenantSetting.create({
+          tenantId: 1,
+          key: 'departments',
+          value: JSON.stringify(effectiveDepartments),
+          isSensitive: false,
+        }, { transaction: tx });
       }
+
+      // Operating hours: onboarding override > niche default. Always seeded —
+      // every tenant gets some schedule so the UI has something to render.
+      const effectiveHours = operatingHours || getOperatingHoursForNiche(businessType);
+      await TenantSetting.create({
+        tenantId: 1,
+        key: 'operating_hours',
+        value: JSON.stringify(effectiveHours),
+        isSensitive: false,
+      }, { transaction: tx });
+
       return { tenant, owner };
     });
 
@@ -179,6 +211,42 @@ router.post('/tenants', async (req, res) => {
     }
     console.error('create tenant error:', err);
     res.status(500).json({ error: 'Failed to create tenant' });
+  }
+});
+
+// Reset a tenant's operating hours to the niche defaults. Parallel to
+// reset-departments — explicit so niche changes never silently overwrite
+// a tenant's customized schedule.
+router.post('/tenants/:id/reset-operating-hours', async (req, res) => {
+  try {
+    const tenant = await Tenant.findByPk(req.params.id);
+    if (!tenant) return res.status(404).json({ error: 'Tenant not found' });
+    const defaults = getOperatingHoursForNiche(tenant.businessType);
+    const { TenantSetting } = require('../models');
+    await sequelize.transaction(async (tx) => {
+      await sequelize.query(
+        `SET LOCAL search_path TO "${tenant.schemaName}", public`,
+        { transaction: tx }
+      );
+      const [found, created] = await TenantSetting.findOrCreate({
+        where: { key: 'operating_hours' },
+        defaults: {
+          tenantId: 1,
+          key: 'operating_hours',
+          value: JSON.stringify(defaults),
+          isSensitive: false,
+        },
+        transaction: tx,
+      });
+      if (!created) {
+        found.value = JSON.stringify(defaults);
+        await found.save({ transaction: tx });
+      }
+    });
+    res.json({ operatingHours: defaults });
+  } catch (err) {
+    console.error('reset operating hours error:', err);
+    res.status(500).json({ error: 'Failed to reset operating hours' });
   }
 });
 

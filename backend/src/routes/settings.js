@@ -4,6 +4,10 @@ const crypto = require('crypto');
 const { TenantSetting, Tenant } = require('../models');
 const { withTx } = require('../utils/withTx');
 const { getDepartmentsForNiche } = require('../constants/nicheDepartments');
+const {
+  getOperatingHoursForNiche,
+  validateOperatingHours,
+} = require('../constants/nicheOperatingHours');
 
 // Encryption helpers
 const ENCRYPTION_KEY = (process.env.SETTINGS_ENCRYPTION_KEY || 'qualpay-default-encryption-key-32!').slice(0, 32);
@@ -147,6 +151,78 @@ router.put('/departments', async (req, res) => {
   } catch (error) {
     console.error('Error saving departments:', error);
     res.status(500).json({ error: 'Failed to save departments' });
+  }
+});
+
+// GET /operating-hours — tenant's operating hours, auto-seed from niche on
+// first read. Same pattern as /departments.
+router.get('/operating-hours', async (req, res) => {
+  try {
+    const hours = await withTx(req, async (tx) => {
+      const setting = await TenantSetting.findOne({
+        where: { key: 'operating_hours' },
+        transaction: tx,
+      });
+      if (setting && setting.value) {
+        try {
+          const parsed = JSON.parse(setting.value);
+          if (parsed && typeof parsed === 'object') return parsed;
+        } catch (_) {
+          // Corrupted — fall through to reseed
+        }
+      }
+      const tenantRow = await Tenant.findByPk(req.auth.tenantId);
+      const defaults = getOperatingHoursForNiche(tenantRow ? tenantRow.businessType : null);
+      const [found, created] = await TenantSetting.findOrCreate({
+        where: { key: 'operating_hours' },
+        defaults: {
+          tenantId: 1,
+          key: 'operating_hours',
+          value: JSON.stringify(defaults),
+          isSensitive: false,
+        },
+        transaction: tx,
+      });
+      if (!created) {
+        // Corrupted existing value — overwrite with defaults.
+        found.value = JSON.stringify(defaults);
+        await found.save({ transaction: tx });
+      }
+      return defaults;
+    });
+    res.json({ operatingHours: hours });
+  } catch (error) {
+    console.error('Error fetching operating hours:', error);
+    res.status(500).json({ error: 'Failed to fetch operating hours' });
+  }
+});
+
+router.put('/operating-hours', async (req, res) => {
+  try {
+    const { operatingHours } = req.body || {};
+    const check = validateOperatingHours(operatingHours);
+    if (!check.ok) return res.status(400).json({ error: check.error });
+
+    await withTx(req, async (tx) => {
+      const [found, created] = await TenantSetting.findOrCreate({
+        where: { key: 'operating_hours' },
+        defaults: {
+          tenantId: 1,
+          key: 'operating_hours',
+          value: JSON.stringify(operatingHours),
+          isSensitive: false,
+        },
+        transaction: tx,
+      });
+      if (!created) {
+        found.value = JSON.stringify(operatingHours);
+        await found.save({ transaction: tx });
+      }
+    });
+    res.json({ operatingHours });
+  } catch (error) {
+    console.error('Error saving operating hours:', error);
+    res.status(500).json({ error: 'Failed to save operating hours' });
   }
 });
 

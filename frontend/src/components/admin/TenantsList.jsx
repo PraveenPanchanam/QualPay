@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { api } from '../../api/client';
 import { COLORS } from '../shared/Colors';
+import TenantOnboardingWizard from './TenantOnboardingWizard';
 
 // Defined business niches. Single source of truth so the create form and the
 // inline-edit table column show the same options. The value goes into the DB
@@ -50,18 +51,10 @@ const TenantsList = () => {
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState(null);
 
-  const [form, setForm] = useState({
-    name: '',
-    businessType: '',
-    currency: '',
-    timezone: '',
-    ownerEmail: '',
-    ownerPassword: '',
-    ownerFullName: '',
-  });
-  const [submitting, setSubmitting] = useState(false);
-  const [createError, setCreateError] = useState(null);
+  // Wizard owns all create-form state; this screen just tracks the success
+  // banner after a successful onboarding returns from the wizard.
   const [createOk, setCreateOk] = useState(null);
+  const [showWizard, setShowWizard] = useState(false);
   // { tenantId: errorMessage } — surfaced inline next to the row that failed
   const [rowErrors, setRowErrors] = useState({});
 
@@ -103,66 +96,53 @@ const TenantsList = () => {
     }
   };
 
-  const handleChange = (field) => (e) => {
-    setForm((prev) => ({ ...prev, [field]: e.target.value }));
-  };
-
-  const handleSubmit = async (e) => {
-    e.preventDefault();
-    setCreateError(null);
-    setCreateOk(null);
-    if (!form.name.trim()) {
-      setCreateError('Name is required');
-      return;
-    }
-    setSubmitting(true);
-    try {
-      const payload = { name: form.name.trim() };
-      if (form.businessType.trim()) payload.businessType = form.businessType.trim();
-      if (form.currency.trim()) payload.currency = form.currency.trim();
-      if (form.timezone.trim()) payload.timezone = form.timezone.trim();
-      if (form.ownerEmail.trim()) payload.ownerEmail = form.ownerEmail.trim();
-      if (form.ownerPassword) payload.ownerPassword = form.ownerPassword;
-      if (form.ownerFullName.trim()) payload.ownerFullName = form.ownerFullName.trim();
-
-      const res = await api.post('/admin/tenants', payload);
-      setCreateOk(`Created tenant “${res?.tenant?.name || form.name}”`);
-      setForm({
-        name: '',
-        businessType: '',
-        currency: '',
-        timezone: '',
-        ownerEmail: '',
-        ownerPassword: '',
-        ownerFullName: '',
-      });
-      await loadTenants();
-    } catch (err) {
-      setCreateError(err?.message || 'Failed to create tenant');
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const inputStyle = {
-    width: '100%',
-    padding: '8px 10px',
-    border: `1px solid ${COLORS.border}`,
-    borderRadius: 6,
-    fontSize: 13,
-    boxSizing: 'border-box',
-  };
-  const labelStyle = {
-    display: 'block',
-    fontSize: 12,
-    fontWeight: 600,
-    color: COLORS.textSecondary,
-    marginBottom: 4,
-  };
+  // (Create flow lives in TenantOnboardingWizard; nothing else needed here.)
 
   return (
     <div style={{ padding: 24 }}>
-      <h2 style={{ marginTop: 0 }}>Tenants</h2>
+      {showWizard && (
+        <TenantOnboardingWizard
+          onClose={() => setShowWizard(false)}
+          onCreated={(res) => {
+            setCreateOk(`Onboarded tenant “${res?.tenant?.name || 'new'}”`);
+            loadTenants();
+          }}
+        />
+      )}
+
+      <div style={{
+        display: 'flex', justifyContent: 'space-between', alignItems: 'center',
+        marginTop: 0, marginBottom: 8,
+      }}>
+        <h2 style={{ margin: 0 }}>Tenants</h2>
+        <button
+          type="button"
+          onClick={() => setShowWizard(true)}
+          style={{
+            background: COLORS.primary, color: 'white', border: 'none',
+            borderRadius: 8, padding: '10px 16px', fontSize: 14, fontWeight: 600,
+            cursor: 'pointer',
+          }}
+        >
+          + Onboard New Tenant
+        </button>
+      </div>
+
+      {createOk && (
+        <div
+          style={{
+            background: `${COLORS.success}15`,
+            border: `1px solid ${COLORS.success}40`,
+            color: COLORS.success,
+            borderRadius: 8,
+            padding: '10px 12px',
+            fontSize: 13,
+            marginBottom: 12,
+          }}
+        >
+          {createOk}
+        </div>
+      )}
 
       {loadError && (
         <div
@@ -266,137 +246,6 @@ const TenantsList = () => {
         </table>
       </div>
 
-      <h3 style={{ marginTop: 32 }}>Create Tenant</h3>
-      <form
-        onSubmit={handleSubmit}
-        style={{
-          background: COLORS.surface,
-          border: `1px solid ${COLORS.border}`,
-          borderRadius: 8,
-          padding: 16,
-          display: 'grid',
-          gridTemplateColumns: 'repeat(2, 1fr)',
-          gap: 12,
-          maxWidth: 720,
-        }}
-      >
-        <div>
-          <label style={labelStyle}>Name *</label>
-          <input style={inputStyle} value={form.name} onChange={handleChange('name')} required />
-        </div>
-        <div>
-          <label style={labelStyle}>Niche</label>
-          <select
-            style={inputStyle}
-            value={form.businessType}
-            onChange={handleChange('businessType')}
-          >
-            <option value="">— Choose niche —</option>
-            {NICHES.map((n) => (
-              <option key={n.value} value={n.value}>{n.label}</option>
-            ))}
-          </select>
-        </div>
-        <div>
-          <label style={labelStyle}>Currency</label>
-          <input
-            style={inputStyle}
-            value={form.currency}
-            onChange={handleChange('currency')}
-            placeholder="USD"
-          />
-        </div>
-        <div>
-          <label style={labelStyle}>Timezone</label>
-          <input
-            style={inputStyle}
-            value={form.timezone}
-            onChange={handleChange('timezone')}
-            placeholder="America/New_York"
-          />
-        </div>
-
-        <div style={{ gridColumn: '1 / -1', marginTop: 8, color: COLORS.textSecondary, fontSize: 12, fontWeight: 600 }}>
-          Optional initial owner
-        </div>
-        <div>
-          <label style={labelStyle}>Owner Email</label>
-          <input
-            style={inputStyle}
-            type="email"
-            value={form.ownerEmail}
-            onChange={handleChange('ownerEmail')}
-          />
-        </div>
-        <div>
-          <label style={labelStyle}>Owner Full Name</label>
-          <input
-            style={inputStyle}
-            value={form.ownerFullName}
-            onChange={handleChange('ownerFullName')}
-          />
-        </div>
-        <div>
-          <label style={labelStyle}>Owner Password</label>
-          <input
-            style={inputStyle}
-            type="password"
-            value={form.ownerPassword}
-            onChange={handleChange('ownerPassword')}
-          />
-        </div>
-
-        {createError && (
-          <div
-            role="alert"
-            style={{
-              gridColumn: '1 / -1',
-              background: `${COLORS.error}15`,
-              border: `1px solid ${COLORS.error}40`,
-              color: COLORS.error,
-              borderRadius: 8,
-              padding: '10px 12px',
-              fontSize: 13,
-            }}
-          >
-            {createError}
-          </div>
-        )}
-        {createOk && (
-          <div
-            style={{
-              gridColumn: '1 / -1',
-              background: `${COLORS.success}15`,
-              border: `1px solid ${COLORS.success}40`,
-              color: COLORS.success,
-              borderRadius: 8,
-              padding: '10px 12px',
-              fontSize: 13,
-            }}
-          >
-            {createOk}
-          </div>
-        )}
-
-        <div style={{ gridColumn: '1 / -1' }}>
-          <button
-            type="submit"
-            disabled={submitting}
-            style={{
-              background: COLORS.primary,
-              color: '#fff',
-              border: 'none',
-              borderRadius: 8,
-              padding: '10px 16px',
-              fontSize: 14,
-              fontWeight: 600,
-              cursor: submitting ? 'wait' : 'pointer',
-            }}
-          >
-            {submitting ? 'Creating…' : 'Create Tenant'}
-          </button>
-        </div>
-      </form>
     </div>
   );
 };
