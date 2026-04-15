@@ -220,14 +220,49 @@ const ShiftsScreen = ({
         />
       </div>
 
-      {/* ── Create Shift Toggle ── */}
+      {/* ── Create Shift / Regenerate Toggle ── */}
       <div
         style={{
           display: "flex",
           justifyContent: "flex-end",
+          alignItems: "center",
+          gap: 8,
           marginBottom: 12,
         }}
       >
+        <button
+          type="button"
+          onClick={async () => {
+            const ok = window.confirm(
+              'Regenerate shifts from operating hours?\n\n' +
+              'This will DELETE ALL existing shifts for this tenant (all weeks, ' +
+              'including historical) and create a fresh Full Day shift per ' +
+              'open day of the CURRENT week using the tenant\'s operating hours. ' +
+              'All existing assignments will be lost.'
+            );
+            if (!ok) return;
+            try {
+              const res = await api.post('/shifts/regenerate-from-hours', {});
+              window.alert(`Created ${res.created} shifts for the week of ${res.weekStart}.`);
+              window.location.reload();
+            } catch (err) {
+              window.alert(err?.message || 'Failed to regenerate shifts');
+            }
+          }}
+          style={{
+            background: 'white',
+            color: COLORS.primary,
+            border: `1px solid ${COLORS.primary}`,
+            borderRadius: 6,
+            padding: '8px 12px',
+            fontSize: 13,
+            fontWeight: 600,
+            cursor: 'pointer',
+          }}
+          title="Delete all current-week shifts and recreate them from the tenant's operating hours"
+        >
+          ↻ Regenerate from Operating Hours
+        </button>
         <Button
           onClick={() => setShowCreateForm(!showCreateForm)}
           icon="invite"
