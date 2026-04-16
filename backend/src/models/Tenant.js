@@ -45,6 +45,11 @@ const Tenant = sequelize.define('Tenant', {
     defaultValue: 'active',
     validate: { isIn: [['active', 'suspended']] },
   },
+  moduleConfig: {
+    type: DataTypes.JSONB,
+    allowNull: true,
+    defaultValue: null,
+  },
 }, {
   tableName: 'tenants',
   schema: 'public',

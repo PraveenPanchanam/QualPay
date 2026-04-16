@@ -77,6 +77,8 @@ e2e/                          Playwright: playwright.config.ts, globalSetup.ts, 
 
 ## Auth
 
+- **Module visibility** is per-tenant, set by super admin. Stored as `moduleConfig` (JSONB) on the `Tenant` model in the public schema. Shape: `{ modules: { time: true, inventory: false, ... }, features: { dashboard: true, hours: false, ... } }`. `null` = all enabled (backwards compatible). Frontend reads it from the tenant object returned at login and filters MODULES/features in `App.jsx` via `isModuleEnabled()` / `isFeatureEnabled()`. Super admin toggles it from Platform → Tenants → "Modules" button.
+
 - JWT signed with `jsonwebtoken`. Two token types:
   - `auth` (12h) — full access; carries `{ userId, tenantId, isSuperAdmin }`.
   - `preAuth` (5m) — issued when a user has multiple tenants; holds no `tenantId`. Frontend trades it at `/auth/select-tenant` for a full `auth` token.

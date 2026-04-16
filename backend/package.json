@@ -9,7 +9,8 @@
     "test": "cross-env NODE_ENV=test jest --runInBand",
     "test:watch": "cross-env NODE_ENV=test jest --watch --runInBand",
     "migrate:multi-tenant": "node scripts/migrate-to-multi-tenant.js",
-    "migrate:purchase-item-metadata": "node scripts/add-purchase-item-metadata-columns.js"
+    "migrate:purchase-item-metadata": "node scripts/add-purchase-item-metadata-columns.js",
+    "migrate:tenant-module-config": "node scripts/add-tenant-module-config.js"
   },
   "jest": {
     "testEnvironment": "node",

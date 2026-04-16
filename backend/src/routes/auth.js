@@ -9,7 +9,7 @@ function publicUser(u) {
 }
 
 function publicTenant(t) {
-  return { id: t.id, name: t.name, status: t.status };
+  return { id: t.id, name: t.name, status: t.status, moduleConfig: t.moduleConfig || null };
 }
 
 router.post('/login', async (req, res) => {

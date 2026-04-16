@@ -40,6 +40,150 @@ const nicheLabel = (value) => {
   return match ? match.label : value || '—';
 };
 
+const MODULE_DEFS = [
+  {
+    key: 'time', label: 'Time Management',
+    features: [
+      { id: 'dashboard', label: 'Dashboard' },
+      { id: 'employees', label: 'Employees' },
+      { id: 'shifts', label: 'Shifts' },
+      { id: 'hours', label: 'Hours (PT)' },
+      { id: 'payroll', label: 'Payroll' },
+      { id: 'payimpact', label: 'Pay Impact' },
+      { id: 'whatif', label: 'What-If' },
+      { id: 'leave', label: 'Leave Mgmt' },
+      { id: 'reports', label: 'Reports' },
+    ],
+  },
+  {
+    key: 'inventory', label: 'Inventory Mgmt',
+    features: [
+      { id: 'inventory', label: 'Inventory' },
+      { id: 'invoice_history', label: 'Invoice History' },
+      { id: 'cost_analytics', label: 'Cost Analytics' },
+      { id: 'inventory_settings', label: 'Settings' },
+    ],
+  },
+  {
+    key: 'settings', label: 'Settings',
+    features: [
+      { id: 'settings', label: 'Settings' },
+    ],
+  },
+];
+
+const Toggle = ({ checked, onChange }) => (
+  <label style={{ position: 'relative', width: 40, height: 22, cursor: 'pointer', flexShrink: 0, display: 'inline-block' }}>
+    <input type="checkbox" checked={checked} onChange={onChange} style={{ opacity: 0, width: 0, height: 0 }} />
+    <div style={{
+      position: 'absolute', inset: 0, borderRadius: 11,
+      background: checked ? COLORS.success : '#ccc', transition: 'background 0.2s',
+    }}>
+      <div style={{
+        position: 'absolute', top: 2, left: checked ? 20 : 2,
+        width: 18, height: 18, borderRadius: '50%', background: '#fff',
+        transition: 'left 0.2s', boxShadow: '0 1px 3px rgba(0,0,0,0.2)',
+      }} />
+    </div>
+  </label>
+);
+
+const ModuleConfigModal = ({ tenant, onClose, onSaved }) => {
+  const mc = tenant.moduleConfig || {};
+  const [modules, setModules] = useState(() => mc.modules || {});
+  const [features, setFeatures] = useState(() => mc.features || {});
+  const [saving, setSaving] = useState(false);
+
+  const isModOn = (key) => modules[key] !== false;
+  const isFeatOn = (id) => features[id] !== false;
+
+  const toggleModule = (key) => setModules((p) => ({ ...p, [key]: !isModOn(key) }));
+  const toggleFeature = (id) => setFeatures((p) => ({ ...p, [id]: !isFeatOn(id) }));
+
+  const save = async () => {
+    setSaving(true);
+    try {
+      await api.put(`/admin/tenants/${tenant.id}`, {
+        moduleConfig: { modules, features },
+      });
+      onSaved();
+      onClose();
+    } catch (err) {
+      alert(err.message || 'Failed to save');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div style={{
+      position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.4)',
+      display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000,
+    }}>
+      <div
+        role="dialog"
+        aria-label="Module visibility"
+        onClick={(e) => e.stopPropagation()}
+        style={{
+          background: COLORS.surface, borderRadius: 12, padding: 24,
+          width: 560, maxWidth: '95vw', maxHeight: '80vh', overflowY: 'auto',
+          boxShadow: '0 20px 60px rgba(0,0,0,0.3)',
+        }}
+      >
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
+          <div style={{ fontSize: 18, fontWeight: 700, color: COLORS.primary }}>
+            Module Visibility — {tenant.name}
+          </div>
+          <button type="button" onClick={onClose} style={{ background: 'none', border: 'none', fontSize: 22, cursor: 'pointer', color: COLORS.textSecondary }}>×</button>
+        </div>
+        <div style={{ fontSize: 13, color: COLORS.textSecondary, marginBottom: 20 }}>
+          Toggle modules and features this tenant can access. Disabled modules are hidden from all users in this tenant.
+        </div>
+        {MODULE_DEFS.map((mod) => (
+          <div key={mod.key} style={{ marginBottom: 20 }}>
+            <div style={{
+              display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+              padding: '10px 12px', borderRadius: 8, background: '#F7F9FC',
+              marginBottom: 8,
+            }}>
+              <span style={{ fontSize: 14, fontWeight: 700 }}>{mod.label}</span>
+              <Toggle checked={isModOn(mod.key)} onChange={() => toggleModule(mod.key)} />
+            </div>
+            {isModOn(mod.key) && (
+              <div style={{ paddingLeft: 16 }}>
+                {mod.features.map((f) => (
+                  <div key={f.id} style={{
+                    display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+                    padding: '6px 12px', borderRadius: 6,
+                    background: isFeatOn(f.id) ? `${COLORS.success}08` : `${COLORS.border}30`,
+                    marginBottom: 4,
+                  }}>
+                    <span style={{ fontSize: 13, color: isFeatOn(f.id) ? COLORS.textPrimary : COLORS.textSecondary }}>
+                      {f.label}
+                    </span>
+                    <Toggle checked={isFeatOn(f.id)} onChange={() => toggleFeature(f.id)} />
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        ))}
+        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 12, marginTop: 16 }}>
+          <button type="button" onClick={onClose} style={{
+            background: 'transparent', border: `1px solid ${COLORS.border}`,
+            borderRadius: 8, padding: '10px 16px', fontSize: 13, fontWeight: 600, cursor: 'pointer',
+          }}>Cancel</button>
+          <button type="button" onClick={save} disabled={saving} style={{
+            background: COLORS.primary, color: '#fff', border: 'none',
+            borderRadius: 8, padding: '10px 16px', fontSize: 13, fontWeight: 600,
+            cursor: saving ? 'wait' : 'pointer', opacity: saving ? 0.6 : 1,
+          }}>{saving ? 'Saving…' : 'Save'}</button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
 /**
  * Super-admin Tenants admin screen.
  *   GET  /api/admin/tenants            → list
@@ -56,6 +200,7 @@ const TenantsList = () => {
   const [createOk, setCreateOk] = useState(null);
   const [showWizard, setShowWizard] = useState(false);
   const [editingTenantId, setEditingTenantId] = useState(null);
+  const [configTenant, setConfigTenant] = useState(null);
   // { tenantId: errorMessage } — surfaced inline next to the row that failed
   const [rowErrors, setRowErrors] = useState({});
 
@@ -109,6 +254,13 @@ const TenantsList = () => {
             setCreateOk(`Onboarded tenant “${res?.tenant?.name || 'new'}”`);
             loadTenants();
           }}
+        />
+      )}
+      {configTenant && (
+        <ModuleConfigModal
+          tenant={configTenant}
+          onClose={() => setConfigTenant(null)}
+          onSaved={loadTenants}
         />
       )}
       {editingTenantId && (
@@ -255,22 +407,40 @@ const TenantsList = () => {
                   {t.createdAt ? new Date(t.createdAt).toLocaleDateString() : '—'}
                 </td>
                 <td style={tdStyle}>
-                  <button
-                    type="button"
-                    onClick={() => setEditingTenantId(t.id)}
-                    style={{
-                      background: 'white',
-                      color: COLORS.primary,
-                      border: `1px solid ${COLORS.primary}`,
-                      borderRadius: 6,
-                      padding: '6px 10px',
-                      fontSize: 12,
-                      fontWeight: 600,
-                      cursor: 'pointer',
-                    }}
-                  >
-                    Edit
-                  </button>
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    <button
+                      type="button"
+                      onClick={() => setEditingTenantId(t.id)}
+                      style={{
+                        background: 'white',
+                        color: COLORS.primary,
+                        border: `1px solid ${COLORS.primary}`,
+                        borderRadius: 6,
+                        padding: '6px 10px',
+                        fontSize: 12,
+                        fontWeight: 600,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      Edit
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfigTenant(t)}
+                      style={{
+                        background: 'white',
+                        color: COLORS.accent,
+                        border: `1px solid ${COLORS.accent}`,
+                        borderRadius: 6,
+                        padding: '6px 10px',
+                        fontSize: 12,
+                        fontWeight: 600,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      Modules
+                    </button>
+                  </div>
                 </td>
               </tr>
             ))}

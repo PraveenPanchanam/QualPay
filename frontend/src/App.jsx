@@ -91,6 +91,16 @@ const EMPLOYEE_NAV = [
   { id: 'myleave',      label: 'My Leave',     icon: '\u{1F334}', feature: 'emp_leave' },
 ];
 
+function isModuleEnabled(moduleKey, tenant) {
+  if (!tenant?.moduleConfig?.modules) return true;
+  return tenant.moduleConfig.modules[moduleKey] !== false;
+}
+
+function isFeatureEnabled(featureId, tenant) {
+  if (!tenant?.moduleConfig?.features) return true;
+  return tenant.moduleConfig.features[featureId] !== false;
+}
+
 function isEmployeeRole(user) {
   if (!user) return false;
   if (user.isSuperAdmin) return false;
@@ -121,18 +131,19 @@ function Sidebar({
     const mod = MODULES[key];
     if (mod.superAdminOnly && !isSuperAdmin) return false;
     if (mod.superAdminOnly && isSuperAdmin) return true;
-    return mod.features.some((f) => hasAccess(f.feature));
+    if (!isModuleEnabled(key, tenant)) return false;
+    return mod.features.some((f) => isFeatureEnabled(f.feature, tenant) && hasAccess(f.feature));
   });
 
   const moduleNavItems = !isEmployee
     ? (MODULES[activeModule]?.features || []).filter((f) => {
         if (MODULES[activeModule]?.superAdminOnly) return isSuperAdmin;
-        return hasAccess(f.feature);
+        return isFeatureEnabled(f.feature, tenant) && hasAccess(f.feature);
       })
     : [];
 
   const employeeNavItems = isEmployee
-    ? EMPLOYEE_NAV.filter((f) => hasAccess(f.feature))
+    ? EMPLOYEE_NAV.filter((f) => isFeatureEnabled(f.feature, tenant) && hasAccess(f.feature))
     : [];
 
   const displayName = user?.fullName || user?.email || (isSuperAdmin ? 'Super Admin' : 'User');

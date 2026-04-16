@@ -54,6 +54,7 @@ function publicTenant(t) {
     currency: t.currency,
     timezone: t.timezone,
     status: t.status,
+    moduleConfig: t.moduleConfig || null,
     createdAt: t.createdAt,
     updatedAt: t.updatedAt,
   };
@@ -431,7 +432,7 @@ router.put('/tenants/:id', async (req, res) => {
     // Whitelist what's editable; immutable fields (id, schemaName, createdAt)
     // must NOT be changeable from the admin UI — schemaName especially is
     // load-bearing for tenantScopeMiddleware.
-    const allowed = ['name', 'businessType', 'currency', 'timezone', 'status'];
+    const allowed = ['name', 'businessType', 'currency', 'timezone', 'status', 'moduleConfig'];
     const updates = {};
     for (const key of allowed) {
       if (req.body && Object.prototype.hasOwnProperty.call(req.body, key)) {
