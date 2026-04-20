@@ -7,6 +7,7 @@ const multer = require('multer');
 const { scanReceiptImage } = require('../utils/scanReceipt');
 const { validateScanResult } = require('../utils/validateScan');
 const { ScannedFile } = require('../models');
+const { withTx } = require('../utils/withTx');
 
 // Multer setup for file uploads
 const storage = multer.diskStorage({
@@ -136,66 +137,74 @@ router.post('/scan', upload.single('image'), async (req, res) => {
     // Determine source type
     const source = req.file ? 'upload' : (req.body.imageData ? 'camera' : 'upload');
 
-    // Check if this exact content was already processed
-    const existing = await ScannedFile.findOne({
-      where: {
-        tenantId: 1,
-        sourceFileId: contentHash,
-        status: 'scanned',
-      },
+    const outcome = await withTx(req, async (tx) => {
+      // Check if this exact content was already processed
+      const existing = await ScannedFile.findOne({
+        where: {
+          tenantId: 1,
+          sourceFileId: contentHash,
+          status: 'scanned',
+        },
+        transaction: tx,
+      });
+
+      if (existing) {
+        return {
+          alreadyProcessed: true,
+          existingPurchaseId: existing.purchaseId,
+          message: `This receipt was already processed on ${existing.scannedAt?.toISOString?.() || 'unknown date'}.`,
+          scannedFileId: existing.id,
+        };
+      }
+
+      // Use shared scan utility (pass fileName + tx for enhanced retry)
+      const fileName = req.file?.originalname || req.body.url || 'camera-capture';
+      const result = await scanReceiptImage(base64Data, mediaType, receiptImageUrl, { fileName, tx });
+      const validation = result.validation || validateScanResult(result);
+
+      // Determine ScannedFile status based on validation
+      let fileStatus;
+      if (validation.status === 'failed') {
+        fileStatus = 'needs_review';
+      } else if (validation.status === 'needs_review') {
+        fileStatus = 'scanned';
+      } else {
+        fileStatus = 'scanned';
+      }
+
+      // Create ScannedFile record for tracking with validation data
+      try {
+        await ScannedFile.create(
+          {
+            tenantId: 1,
+            source,
+            sourceFileId: contentHash,
+            fileName: typeof fileName === 'string' ? fileName.substring(0, 255) : 'receipt',
+            fileType: mediaType,
+            status: fileStatus,
+            vendorName: result.vendor?.name || null,
+            invoiceDate: result.date || null,
+            invoiceTotal: result.total || null,
+            itemCount: result.items?.length || 0,
+            invoiceNumber: result.invoiceNumber || null,
+            validationScore: validation.score,
+            validationStatus: validation.status,
+            validationIssues: JSON.stringify(validation.issues || []),
+            scannedAt: new Date(),
+          },
+          { transaction: tx }
+        );
+      } catch (dbErr) {
+        // Ignore duplicate constraint errors
+        if (!dbErr.name?.includes('SequelizeUniqueConstraint')) {
+          console.error('Failed to record scanned file:', dbErr.message);
+        }
+      }
+
+      return result;
     });
 
-    if (existing) {
-      return res.json({
-        alreadyProcessed: true,
-        existingPurchaseId: existing.purchaseId,
-        message: `This receipt was already processed on ${existing.scannedAt?.toISOString?.() || 'unknown date'}.`,
-        scannedFileId: existing.id,
-      });
-    }
-
-    // Use shared scan utility (pass fileName for enhanced retry)
-    const fileName = req.file?.originalname || req.body.url || 'camera-capture';
-    const result = await scanReceiptImage(base64Data, mediaType, receiptImageUrl, { fileName });
-    const validation = result.validation || validateScanResult(result);
-
-    // Determine ScannedFile status based on validation
-    let fileStatus;
-    if (validation.status === 'failed') {
-      fileStatus = 'needs_review';
-    } else if (validation.status === 'needs_review') {
-      fileStatus = 'scanned';
-    } else {
-      fileStatus = 'scanned';
-    }
-
-    // Create ScannedFile record for tracking with validation data
-    try {
-      await ScannedFile.create({
-        tenantId: 1,
-        source,
-        sourceFileId: contentHash,
-        fileName: typeof fileName === 'string' ? fileName.substring(0, 255) : 'receipt',
-        fileType: mediaType,
-        status: fileStatus,
-        vendorName: result.vendor?.name || null,
-        invoiceDate: result.date || null,
-        invoiceTotal: result.total || null,
-        itemCount: result.items?.length || 0,
-        invoiceNumber: result.invoiceNumber || null,
-        validationScore: validation.score,
-        validationStatus: validation.status,
-        validationIssues: JSON.stringify(validation.issues || []),
-        scannedAt: new Date(),
-      });
-    } catch (dbErr) {
-      // Ignore duplicate constraint errors
-      if (!dbErr.name?.includes('SequelizeUniqueConstraint')) {
-        console.error('Failed to record scanned file:', dbErr.message);
-      }
-    }
-
-    res.json(result);
+    res.json(outcome);
   } catch (error) {
     console.error('Error scanning receipt:', error);
     if (error.statusCode === 422) {

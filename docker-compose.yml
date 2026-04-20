@@ -1,0 +1,70 @@
+services:
+  # PostgreSQL Database
+  db:
+    image: postgres:16-alpine
+    container_name: qualpay-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: qualpay
+      POSTGRES_USER: qualpay
+      POSTGRES_PASSWORD: qualpay123
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U qualpay"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  # Node.js + Express Backend API
+  backend:
+    build: ./backend
+    container_name: qualpay-backend
+    restart: unless-stopped
+    environment:
+      DB_HOST: db
+      DB_PORT: 5432
+      DB_NAME: qualpay
+      DB_USER: qualpay
+      DB_PASSWORD: qualpay123
+      PORT: 3001
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}
+      # JWT secret for multi-tenant auth. In prod, override via .env / secret manager.
+      JWT_SECRET: ${JWT_SECRET:-dev-secret-change-me}
+    ports:
+      - "3001:3001"
+    depends_on:
+      db:
+        condition: service_healthy
+    volumes:
+      - ./seed-data.json:/app/seed-data.json:ro
+      - receipt_images:/app/receipts
+      - ./backend/backups:/app/backups
+
+  # React + Vite Frontend (PWA)
+  frontend:
+    build: ./frontend
+    container_name: qualpay-frontend
+    restart: unless-stopped
+    ports:
+      - "3030:80"
+    depends_on:
+      - backend
+
+  # Keep the old single-file version accessible on port 8090
+  legacy:
+    image: nginx:alpine
+    container_name: qualpay-legacy
+    restart: unless-stopped
+    ports:
+      - "8090:80"
+    volumes:
+      - ./QualPay-Preview.html:/usr/share/nginx/html/index.html:ro
+      - ./QualPay-Preview.html:/usr/share/nginx/html/QualPay-Preview.html:ro
+      - ./QualPay-Test.html:/usr/share/nginx/html/QualPay-Test.html:ro
+
+volumes:
+  pgdata:
+  receipt_images:

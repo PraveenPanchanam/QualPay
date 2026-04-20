@@ -1,0 +1,22 @@
+{
+  "name": "qualpay-e2e",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Playwright end-to-end tests for the QualPay multi-tenant stack.",
+  "scripts": {
+    "test": "playwright test",
+    "test:headed": "playwright test --headed",
+    "test:ui": "playwright test --ui",
+    "test:chromium": "playwright test --project=chromium",
+    "report": "playwright show-report",
+    "stack:up": "docker compose -f ../docker-compose.test.yml up -d --build",
+    "stack:down": "docker compose -f ../docker-compose.test.yml down -v",
+    "stack:logs": "docker compose -f ../docker-compose.test.yml logs -f",
+    "stack:migrate": "docker compose -f ../docker-compose.test.yml exec -T backend-test npm run migrate:multi-tenant"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.59.1",
+    "@types/node": "^20.19.39",
+    "typescript": "^5.9.3"
+  }
+}

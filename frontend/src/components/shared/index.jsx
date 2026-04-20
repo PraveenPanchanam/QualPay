@@ -148,9 +148,16 @@ export const DeleteConfirm = ({ employee, onConfirm, onCancel }) => (
 export const EmployeeForm = ({ employee, onSave, onCancel, isNew }) => {
   const [form, setForm] = useState({ ...employee });
   const [roles, setRoles] = useState([]);
+  // Departments come from the tenant's niche-driven list (seeded on provision,
+  // editable from Settings). Fallback to whatever the employee currently has
+  // plus a keep-existing-free-text option so legacy values don't get lost.
+  const [departments, setDepartments] = useState([]);
 
   useEffect(() => {
     api.get('/roles').then(setRoles).catch(() => {});
+    api.get('/settings/departments')
+      .then((r) => setDepartments(Array.isArray(r?.departments) ? r.departments : []))
+      .catch(() => setDepartments([]));
   }, []);
 
   const set = (key, val) => {
@@ -207,7 +214,21 @@ export const EmployeeForm = ({ employee, onSave, onCancel, isNew }) => {
           label="Department"
           value={form.department}
           onChange={(v) => set('department', v)}
-          options={['Kitchen', 'Dining']}
+          options={(() => {
+            // Build options from tenant's department list + current value if
+            // custom. Empty prompt at the top so users know to pick one.
+            const opts = [{ value: '', label: '— Select department —' }];
+            const seen = new Set();
+            for (const d of departments) {
+              if (d && !seen.has(d)) { opts.push({ value: d, label: d }); seen.add(d); }
+            }
+            // Preserve legacy / custom free-text value so editing an existing
+            // employee doesn't silently wipe their department.
+            if (form.department && !seen.has(form.department)) {
+              opts.push({ value: form.department, label: `${form.department} (custom)` });
+            }
+            return opts;
+          })()}
         />
         <FormField
           label="Role / Designation"

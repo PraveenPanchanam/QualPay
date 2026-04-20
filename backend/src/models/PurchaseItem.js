@@ -35,6 +35,26 @@ const PurchaseItem = sequelize.define('PurchaseItem', {
     type: DataTypes.STRING,
     allowNull: true,
   },
+  rawDescription: {
+    type: DataTypes.TEXT,
+    allowNull: true,
+  },
+  upc: {
+    type: DataTypes.STRING,
+    allowNull: true,
+  },
+  sku: {
+    type: DataTypes.STRING,
+    allowNull: true,
+  },
+  brand: {
+    type: DataTypes.STRING,
+    allowNull: true,
+  },
+  size: {
+    type: DataTypes.STRING,
+    allowNull: true,
+  },
 }, {
   tableName: 'purchase_items',
   timestamps: true,

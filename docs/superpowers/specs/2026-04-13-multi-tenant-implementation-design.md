@@ -287,7 +287,9 @@ If something goes wrong after commit:
 
 ## 9. Testing Strategy
 
-### Unit tests
+Three layers. All must pass before declaring done.
+
+### Unit tests (jest, backend)
 - `authMiddleware`: valid / expired / malformed / missing JWT
 - `tenantScopeMiddleware`: correct `search_path`; rejects non-member; allows Super Admin; blocks suspended tenants
 - `password.js`: bcrypt round-trip
@@ -304,16 +306,34 @@ If something goes wrong after commit:
   - Suspended tenant: login/switch rejected
 - **Cross-tenant leak regression test:** parameterized over every route; user from Tenant A should never see a row belonging to Tenant B
 
-### Manual smoke test (before declaring done)
-1. Run migration script against a copy of current dev DB
-2. Log in as ShopKiraana Owner → every existing screen works with the same data
-3. Log in as Super Admin → can see tenants list, can switch into ShopKiraana, same data visible
-4. Provision a new test tenant via back-office → its Owner sees empty/default data, not ShopKiraana's
-5. In-tenant role/privilege behavior unchanged from before
+### End-to-end tests (Playwright, full stack)
+
+Durable `.spec.ts` files living in `e2e/`, running against a dedicated docker-compose test stack. These are the highest-value tests for multi-tenancy because they exercise the full request path (browser → frontend → backend → Postgres) including `search_path` switching and JWT flow.
+
+**Test fixtures:**
+- `globalSetup` spins up an isolated test stack with a dedicated test DB
+- A Playwright fixture seeds deterministic baseline state via the migration script plus Super Admin provisioning APIs — two tenants ("ShopKiraana LLC" with legacy data, "Test Cafe" empty) plus known users
+- Each test starts from the same baseline; tests that mutate state run sequentially (`test.describe.serial`)
+
+**Coverage:**
+- Auth flow: single-tenant login → dashboard, multi-tenant login → tenant picker → dashboard, super-admin login → all-tenants view, wrong password, unknown email
+- ShopKiraana data preservation: log in as ShopKiraana owner, navigate to Employees / Shifts / Purchases / Invoice History, assert expected row counts and specific seeded records render
+- Super Admin provisioning: create tenant via `/admin/tenants`, create user via `/admin/users`, assign membership, new owner can log in and sees empty tenant
+- Cross-tenant UI isolation: two owners (A and B) each create an employee with a distinct name in their own tenant; assert the other's UI never shows the counterpart's record even after a hard refresh
+- Tenant switcher: Super Admin switches between two tenants mid-session, query cache clears, data visible matches the active tenant
+- Suspended tenant: super admin suspends a tenant; its owner can no longer log in; UI shows the right error
+- In-tenant roles/privileges unchanged: existing role/privilege workflow still functions (regression guard on the unchanged subsystem)
+
+### Agent-driven exploratory run (Playwright MCP, final gate)
+After the full suite passes, one documented agent-driven run using the Playwright MCP server to exercise the app interactively — clicking through the same paths a real user would, observing failures the deterministic suite wouldn't catch (visual regressions, race conditions, confusing empty states). Not a CI test; a pre-release exploratory pass.
+
+### Manual smoke test
+Covered by the Playwright E2E suite — no separate manual pass required. If Playwright is red, release is blocked.
 
 ### Out of scope for MVP testing
 - Load / performance testing
 - Penetration testing (worth doing before first paying customer)
+- Visual regression testing (Playwright screenshots as snapshots — defer)
 
 ---
 
